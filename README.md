@@ -1,2 +1,95 @@
-# Glass_Widget
-Widget for day to day use and they look great as well.
+# Glass Widget
+
+Three small widgets for Windows, made of liquid glass. They bend and blur whatever is behind them, live, and split the light at their edges into a faint rainbow.
+
+![The three widgets: a folder list, an app dock and a status ring](images/widgets.png)
+
+| Widget | What it does |
+|---|---|
+| **Ring** | Battery, volume, brightness, Wi-Fi and microphone at a glance. Scroll on it to change the volume. |
+| **Folders** | Opens your folders and files with one click. |
+| **Apps** | Starts your apps, or brings them to the front if they are open. A stand-in for the taskbar. |
+
+Folders and Apps rest as small discs. Point at one and it flows open:
+
+![The app dock opening, and an app being moved to another place](images/dock.webp)
+
+## Install
+
+1. Install [Python](https://www.python.org/downloads/) 3.9 or newer (64-bit), if you don't have it.
+2. [Download this project](https://github.com/Harsh1650/Glass_Widget/archive/refs/heads/main.zip) and unzip it.
+3. Double-click **install.bat**.
+
+You don't need administrator rights, and there is nothing else to download. The installer asks whether the widgets should start with Windows, and adds them to the Start menu.
+
+Windows may warn you about `install.bat` because it came from the internet. You can open it in Notepad first to see what it does.
+
+**To update,** download it again and run `install.bat`. Your lists and settings are kept.
+
+**To remove it,** run `uninstall.bat`.
+
+### Without installing
+
+Keep the three `.py` files in one folder and start the ones you want:
+
+```
+pythonw status_ring.py
+pythonw folders.py
+pythonw apps.py
+```
+
+`status_ring.py` works by itself. `folders.py` needs `status_ring.py` beside it, and `apps.py` needs both.
+
+## How to use them
+
+### Ring
+
+- **Scroll** on it to change the volume.
+- **Click** it to open Windows' Quick Settings.
+- The arc is your battery. The four dots are the volume, or the brightness while you change it.
+- A white dot above the Wi-Fi sign means that an app is using the microphone.
+
+### Folders
+
+- **Add** something by dropping it on the glass, or click **Add**. It holds 12 folders and files.
+- **Click** a name to open it. A folder that is already open comes to the front.
+- **Hold** the grip to the right of a name, and drag it up or down to rearrange the list.
+- **Drag** a name off the glass to copy that folder or file to where you drop it. The original stays.
+- **Right-click** a name to copy, move or remove it.
+
+### Apps
+
+- **Click** an app to start it, or to bring it to the front. If it is already in front, a click goes to its next window, or minimises its only one.
+- A dot under an icon means the app is open. A longer mark means it is in front.
+- **Drop a file** on an app to open it with that app. Drop it anywhere else on the dock to keep it there.
+- **+** lets you choose from all installed apps.
+- **Hold** an app to move it. **Right-click** it for its windows, or to keep, close or remove it.
+
+Apps that are open but not kept in the dock get a square for as long as they are open.
+
+### All three
+
+- **Drag** a widget to move it. When a list is open, use the handle at the top.
+- **Ctrl + scroll**, or a pinch on the touchpad, changes the size.
+- **Right-click** for sizes and Quit.
+
+## Good to know
+
+- **Tested on** Windows 11 with Python 3.12. Windows 10 version 2004 or newer should work too, but hasn't been tried.
+- **Privacy:** the widgets never use the internet. The glass looks at the part of the screen behind it, on your graphics chip, and nothing is saved or sent. The microphone dot only asks Windows whether an app is using the microphone; it never listens.
+- **Memory:** about 40 MB for each widget.
+- **Screenshots** don't show the widgets. They leave themselves out of screen captures so that the glass doesn't see itself.
+- Your lists and settings are in `%APPDATA%\FluentStatusRing`.
+
+## How it works
+
+It is plain Python with nothing added. The widgets talk to Windows directly through `ctypes`:
+
+- The glass is a Direct3D 11 shader. It bends light through a rounded edge by Snell's law, for 14 wavelengths separately, which is where the rainbow comes from.
+- The picture behind the glass comes from Windows' desktop duplication, and the finished glass goes straight to the screen through DirectComposition.
+- Text and icons are drawn with GDI+.
+- All movement comes from damped springs, so anything can change direction halfway without a jolt.
+
+## License
+
+[MIT](LICENSE): use it, change it and share it freely.
