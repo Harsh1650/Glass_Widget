@@ -61,7 +61,9 @@ pythonw apps.py
 
 - **Click** an app to start it, or to bring it to the front. If it is already in front, a click goes to its next window, or minimises its only one.
 - A dot under an icon means the app is open. A longer mark means it is in front.
+- **Point** for a moment at an app with several windows to see them as small live previews. Click one to bring it up.
 - **Drop a file** on an app to open it with that app. Drop it anywhere else on the dock to keep it there.
+- **Hold a file** over an app instead, and its window comes forward so that you can drop the file there, for example into an email you are writing. If the app has several windows, hold the file over the preview of the one you want.
 - **+** lets you choose from all installed apps.
 - **Hold** an app to move it. **Right-click** it for its windows, or to keep, close or remove it.
 
@@ -72,6 +74,7 @@ Apps that are open but not kept in the dock get a square for as long as they are
 - **Drag** a widget to move it. When a list is open, use the handle at the top.
 - **Ctrl + scroll**, or a pinch on the touchpad, changes the size.
 - **Right-click** for sizes and Quit.
+- When one widget opens, the others glide out of its way and come back afterwards.
 
 ## Good to know
 

@@ -5,9 +5,12 @@ It rests as a small disc. Point at it and it flows open into squares, one for ea
 you keep in it and one for each other app that is open. A click starts an app, or
 brings it to the front if it is open; once more goes through its windows, or puts its
 only one away. The mark under an icon says that it is open, a long one that it is in
-front.
+front. Point for a moment at an app with several windows and the dock shows them, live
+and small, to choose from.
 
-Drop a file on a square to open it with that app, or anywhere else to keep it here.
+Drop a file on a square to open it with that app, or anywhere else to keep it here. Hold
+it there instead and the app's window comes forward, for the file to be dropped in that;
+of several windows it shows the previews, to be held over in the same way.
 Click + to choose from all installed apps. Hold a square and it comes loose, to be put
 somewhere else. Right-click one for its windows and the rest.
 
@@ -37,6 +40,8 @@ shelf.CFG = os.path.join(os.path.dirname(shelf.CFG), "apps.json")
 shelf.MOST = MOST = 30
 APPS = "shell:AppsFolder\\"
 CALM, KEEN = 2.0, 0.4           # seconds between looks at what is open: shut, and open
+PEEK_S, NEXT_S, HOLD_ON_S = 0.45, 0.28, 0.55    # before previews show, change, or a window
+                                                # comes forward for a file held over it
 
 draw2 = bind("gdiplus", """
     CreateLineBrush:ippuuip CreateImageAttributes:ip DisposeImageAttributes:ip
@@ -52,7 +57,10 @@ proc = bind("kernel32", """
     GetApplicationUserModelId:uppp
 """)
 proc.QueryFullProcessImageNameW.argtypes = [P, U, P, P]
-look = bind("dwmapi", "DwmGetWindowAttribute:upupu")
+look = bind("dwmapi", """
+    DwmGetWindowAttribute:upupu DwmRegisterThumbnail:uppp DwmUnregisterThumbnail:up
+    DwmUpdateThumbnailProperties:upp DwmQueryThumbnailSourceSize:upp
+""")
 pics = bind("gdi32", "GetDIBits:ippuuppu DeleteObject:ip CreateCompatibleDC:pp DeleteDC:ip")
 store = bind("shell32", """
     SHCreateItemFromParsingName:uwppp SHGetPropertyStoreForWindow:uppp
@@ -377,14 +385,69 @@ class Tile:
             self.icon = None
 
 
+class PREVIEW(ctypes.Structure):
+    _fields_ = [("flags", U), ("to", ctypes.c_long * 4), ("part", ctypes.c_long * 4),
+                ("alpha", ctypes.c_ubyte), ("seen", I), ("inside", I)]
+
+
+class Peek:
+    """Live pictures of other windows. Windows draws them itself, straight on the
+    graphics chip, on an empty sheet that lies on the glass; the mouse and the glass's own
+    view of the screen both go through it. It exists only while it is needed."""
+
+    def __init__(self, owner):
+        self.hwnd = user.CreateWindowExW(0x80000 | 0x80 | 0x8 | 0x08000000 | 0x20, "Static", "",
+                                         0x80000000, 0, 0, 1, 1, owner, None, None, None)
+        user.SetWindowDisplayAffinity(self.hwnd, base.WDA_EXCLUDEFROMCAPTURE)
+        self.pictures, self.alpha = [], -1
+
+    def show(self, x, y, w, h, spots):
+        """`spots` are (window, box on this sheet) pairs."""
+        self.clear()
+        sheet = Surface(base.wide(w), h, dc=True)
+        gp.GraphicsClear(sheet.g, 0)
+        user.UpdateLayeredWindow(self.hwnd, None, byref(base.POINT(x, y)), byref(base.POINT(w, h)),
+                                 sheet.dc, byref(base.POINT(0, 0)), 0,
+                                 byref(U(255 << 16 | 1 << 24)), 2)
+        sheet.close()
+        for hwnd, (left, top, right, bottom) in spots:
+            picture, size = P(), (I * 2)()
+            if look.DwmRegisterThumbnail(self.hwnd, hwnd, byref(picture)):
+                continue
+            look.DwmQueryThumbnailSourceSize(picture, size)
+            k = min((right - left) / max(1, size[0]), (bottom - top) / max(1, size[1]))
+            pw, ph = round(size[0] * k), round(size[1] * k)
+            left, top = left + (right - left - pw) // 2, top + (bottom - top - ph) // 2
+            self.pictures.append((picture, (left, top, left + pw, top + ph)))
+        user.ShowWindow(self.hwnd, 8)
+
+    def fade(self, alpha):
+        if alpha != self.alpha:
+            self.alpha = alpha
+            for picture, box in self.pictures:
+                look.DwmUpdateThumbnailProperties(picture, byref(PREVIEW(
+                    1 | 4 | 8, (ctypes.c_long * 4)(*box), (ctypes.c_long * 4)(), alpha, alpha > 0, 0)))
+
+    def clear(self):
+        for picture, _ in self.pictures:
+            look.DwmUnregisterThumbnail(picture)
+        self.pictures, self.alpha = [], -1
+
+    def close(self):
+        self.clear()
+        user.DestroyWindow(self.hwnd)
+
+
 class Spot(Landing):
     """Where things are dropped: here it matters on which square."""
-    on_over = staticmethod(lambda: None)
+    on_over = staticmethod(lambda: True)
 
     def over(self, me, keys, at, effect):
-        if self.takes:
-            self.on_over()
-        return super().over(me, keys, at, effect)
+        welcome = self.takes and self.on_over()
+        super().over(me, keys, at, effect)
+        if not welcome:
+            effect[0] = 0
+        return 0
 
 
 class Lens(Pane):
@@ -428,6 +491,13 @@ class Apps(Folders):
         self.bar_y = Spring(0.0, 0.20, 0.86, 0.004)
         self.jobs, self.watcher = queue.SimpleQueue(), Watcher()
         self.scan_at, self.scanning, self.target = 0.0, False, None
+        self.peek, self.peeking = None, None        # the previews, and whose they are
+        self.next, self.next_at = None, 0.0         # whose they will be, and when
+        self.shown = Spring(0.0, 0.26, 1.0, 0.004)  # how clearly they are seen
+        self.slot = self.press_slot = None          # the one pointed at, or pressed
+        self.glints = [Spring(0.0, 0.20, 1.0, 0.004) for _ in range(6)]
+        self.above, self.reserve = False, 0         # which side they open on; room kept
+        self.dwell_at, self.brought = 0.0, None     # a file is held over a window: until
         self.said = ""                              # what the top line says, as it fades
         self.asking = Spring(0.0, 0.22, 1.0, 0.004)
         self.ghost, self.see_through = P(), (F * 25)()
@@ -435,7 +505,7 @@ class Apps(Folders):
         for i in (0, 6, 12, 24):
             self.see_through[i] = 1.0
         super().__init__()
-        self.inks.append(self.asking)
+        self.inks += [self.asking, self.shown] + self.glints
         self.glass.raised = self.lens
         self.landing.on_over = self.hover_with
         threading.Thread(target=self.work, daemon=True).start()
@@ -508,8 +578,10 @@ class Apps(Folders):
                 if not text.CreateFontFamilyFromName(name, None, byref(family)):
                     break
             text.CreateFont(family, 12.5 * u, 0, 2, byref(font))
+            small = P()
+            text.CreateFont(family, 11.0 * u, 0, 2, byref(small))
             text.DeleteFontFamily(family)
-            self.fonts.append(font)
+            self.fonts += [font, small]
         self.square, self.pitch = 2 * round(25 * u), 2 * round(25 * u) + round(8 * u)
         self.side, self.head = round(14 * u), round(30 * u)
         self.art = 2 * round(16.5 * u)              # an icon's width, exact to the pixel
@@ -517,6 +589,62 @@ class Apps(Folders):
         gap = self.pitch - self.square
         self.HX = math.ceil((self.cols * self.pitch - gap + 2 * self.side) / 2)
         self.HY = math.ceil((lines * self.pitch - gap + self.head + self.side) / 2)
+        most = max([len(t.windows) for t in self.tiles] + [2])
+        self.reserve = self.strip(most)[3]
+
+    def strip(self, n):
+        """The previews of n windows: how many side by side, the size of each, and how
+        much taller they make the dock."""
+        u = self.u
+        n = min(n, len(self.glints))
+        cols = n if n <= 3 else 3
+        w = min((2 * self.HX - 2 * self.side - (cols - 1) * 8 * u) / cols, 190 * u)
+        h = 0.60 * w + 21 * u                       # a line for its title under each
+        return cols, w, h, round(math.ceil(n / cols) * (h + 7 * u) + 4 * u)
+
+    def taller(self):
+        """How much is added for the previews that are open."""
+        return self.strip(len(self.peeking.windows))[3] if self.peeking else 0
+
+    def shape(self):
+        x, y, w, h = super().shape()
+        more = self.taller() if self.opened else 0
+        return x, y + (-more if self.above else more) / 2, w, h + more / 2
+
+    def widest(self):
+        """The squares never move for the previews: these open on whichever side of the
+        dock there is room."""
+        x, y = self.spot
+        top, bottom = self.work_area(x, y)[1::2]
+        if not self.peeking:
+            self.above = bottom - (y + self.HY) < self.reserve + 4 * self.dpr \
+                and y - self.HY - top > bottom - (y + self.HY)
+        return x, y + (-self.reserve if self.above else self.reserve) / 2, self.HX, \
+            self.HY + self.reserve / 2
+
+    def lead(self):
+        """How far down the squares are in the glass, with previews opening above."""
+        return max(0.0, 2 * (self.hy.x - self.HY)) if self.above else 0.0
+
+    def slots_of(self, tile):
+        """Where its previews are, on the screen: (window, box) pairs."""
+        there = tile.windows[:len(self.glints)]
+        cols, w, h, more = self.strip(len(there))
+        u, (x, y) = self.u, self.spot
+        top = y - self.HY - more + 9 * u if self.above else y + self.HY - 5 * u
+        out = []
+        for i, hwnd in enumerate(there):
+            row, col = divmod(i, cols)
+            wide_ = min(cols, len(there) - row * cols) * (w + 8 * u) - 8 * u
+            left, at = x - wide_ / 2 + col * (w + 8 * u), top + row * (h + 7 * u)
+            out.append((hwnd, (left, at, left + w, at + h)))
+        return out
+
+    def slot_at(self, x, y):
+        if not self.peeking or not self.opened:
+            return None
+        return next((i for i, (_, (a, b, c, d)) in enumerate(self.slots_of(self.peeking))
+                     if a <= x < c and b <= y < d), None)
 
     # -- what is open --------------------------------------------------------
 
@@ -549,7 +677,21 @@ class Apps(Folders):
         if now >= self.scan_at and not self.scanning and self.fold.x > 0.9:
             self.scanning = True
             self.jobs.put(("scan", self.watcher, ()))
+        if self.dwell_at and now >= self.dwell_at:
+            self.bring_up()
+        if self.next_at and now >= self.next_at:
+            self.peek_at(self.next)
+        if self.peeking and self.pressed and self.moved:
+            self.peek_at(None)
         wait = super().step()
+        if self.peek:
+            # They come up once the glass has made room, and go before it closes.
+            room = clamp(2 * (self.hy.x - self.HY) / max(1, self.taller())) if self.peeking else 0
+            self.shown.to = float(room > 0.86)
+            self.peek.fade(round(255 * clamp(self.shown.x)) if self.peeking else 0)
+        for at in (self.dwell_at, self.next_at):
+            if at:
+                wait = min(wait, max(0.002, at - time.perf_counter()))
         if self.scanning:
             return wait
         return min(wait, max(0.002, self.scan_at - time.perf_counter()))
@@ -605,15 +747,22 @@ class Apps(Folders):
                 groups[id(t)] = []
             groups[id(t)].append(w[0])
         for t in self.tiles:
-            t.windows, t.front = groups[id(t)], front in groups[id(t)]
+            if t is not self.peeking or set(t.windows) != set(groups[id(t)]):
+                t.windows = groups[id(t)]           # else they keep their order
+            t.front = front in groups[id(t)]
             t.mark.to = 2.0 if t.front else float(bool(t.windows))
         for t in [t for t in self.tiles if not t.kept and not t.windows and t is not self.raised]:
             t.drop_icon()
             self.tiles.remove(t)
             before = -1
+        if self.peeking and self.peeking.windows != self.peek_of:
+            self.peek_at(self.peeking if len(self.peeking.windows) > 1 else None)
         if len(self.tiles) != before:
             self.fetch()
             self.reshape()
+        elif self.strip(max([len(t.windows) for t in self.tiles] + [2]))[3] > self.reserve:
+            self.measure()
+            self.layout()                           # more previews than there was room for
 
     def reshape(self):
         """There are more squares, or fewer."""
@@ -649,8 +798,8 @@ class Apps(Folders):
 
     def grid_at(self, x, y):
         """The other way round, for a point on the screen. Whole numbers are middles."""
-        return ((x - self.px.to + self.HX - self.side - self.square / 2) / self.pitch,
-                (y - self.py.to + self.HY - self.head - self.square / 2) / self.pitch)
+        return ((x - self.spot[0] + self.HX - self.side - self.square / 2) / self.pitch,
+                (y - self.spot[1] + self.HY - self.head - self.square / 2) / self.pitch)
 
     def row_at(self, x, y):
         """The square under a point; the + counts as the last."""
@@ -681,7 +830,7 @@ class Apps(Folders):
 
     def lens(self):
         """The raised pane, for the shader: middle, half its size, height, corners."""
-        R, x, y = self.r0, -self.hx.x, -self.hy.x
+        R, x, y = self.r0, -self.hx.x, self.lead() - self.hy.x
         half, up = self.square / 2 + 2.5 * self.u, 0.62 * self.lit.x * smooth(self.open.x * 2 - 1)
         if self.raised:
             up, half = self.loft.x, half + 2 * self.u * self.loft.x
@@ -698,11 +847,19 @@ class Apps(Folders):
         if self.failed[0]:
             bad = next((t for t in self.tiles if t.path == self.failed[0]), None)
             return "Can\u2019t open %s" % (bad.name if bad else "it")
+        if self.slot is not None and self.peeking:
+            if not self.carried:
+                return self.titles[self.slot] if self.slot < len(self.titles) else ""
+            there = self.peeking.windows
+            return ("Drop it in the window" if self.slot < len(there) and self.brought == there[self.slot]
+                    else "Hold it here")
         if self.row is None or self.row < 0 or self.lifted:
             return ""
         if self.row >= len(self.tiles):
             return "Keep it here" if self.carried else "Add an app"
         t = self.tiles[self.row]
+        if self.carried and (t is self.brought or t is self.peeking):
+            return "Drop it in the window" if t is self.brought else "Hold it over a window"
         if self.carried:
             return "Open with %s" % t.name if t.is_app() else "Keep it here"
         return "%s  \u00b7  %d" % (t.name, len(t.windows)) if len(t.windows) > 1 else t.name
@@ -714,7 +871,7 @@ class Apps(Folders):
             self.draw_mark(g, ink, here, 1 + 0.25 * smooth(o / 0.30))
         if o <= 0.05:
             return
-        left, top, wide_, low = -self.hx.x, -self.hy.x, 2 * self.HX, self.hy.x
+        left, top, wide_, low = -self.hx.x, self.lead() - self.hy.x, 2 * self.HX, self.hy.x
         come = smooth((o - 0.3) / 0.5) * smooth((self.hx.x / self.HX - 0.62) / 0.33)
         say = self.caption()
         self.asking.to = float(bool(say))
@@ -741,13 +898,33 @@ class Apps(Folders):
             y, x = (tile.y.x, tile.x.x) if tile else divmod(i, self.cols)
             mx, my = self.middle(x, y)
             # It fades before the edge of the flowing glass can reach it.
-            room = min(2 * self.hx.x - mx, 2 * low - my) - self.square / 2
+            room = min(2 * self.hx.x - mx, low - top - my) - self.square / 2
             show *= smooth(1 + (room - self.side) / (0.35 * self.square))
             if show > 0.004:
                 self.draw_square(g, tile, left + mx, top + my, show, ink, t)
+        if self.peeking and self.shown.x > 0.004:
+            self.draw_slots(g, ink, t, clamp(self.shown.x))
         if self.raised:
             mx, my = self.middle(self.raised.x.x, self.raised.y.x)
             self.draw_square(g, self.raised, left + mx, top + my - 2 * u * self.loft.x, 1.0, ink, t)
+
+    def draw_slots(self, g, ink, t, show):
+        """A frame for each preview, set into the glass, and its window's title."""
+        u, draw = self.u, self.line
+        draw2.SetStringFormatAlign(draw, 1)
+        for i, (hwnd, (a, b, c, d)) in enumerate(self.slots_of(self.peeking)):
+            a, b, c, d = a - self.px.x, b - self.py.x, c - self.px.x, d - self.py.x
+            lit = self.glints[i].x
+            self.box(a, b, c - a, d - b, 10 * u)
+            self.fill(g, ink, lerp(0.07, 0.20, lit) * show)
+            self.stroke(g, (255, 255, 255), 1.0 * u, lerp(0.16, 0.62, lit) * show)
+            self.write(g, self.titles[i], a + 5 * u, d - 21 * u, c - a - 10 * u, 20 * u, ink,
+                       lerp(0.72, 1.0, lit) * show, 2)
+        draw2.SetStringFormatAlign(draw, 0)
+
+    def write(self, g, words_, x, y, w, h, colour, alpha=1.0, font=0):
+        gp.SetSolidFillColor(self.brush, argb(colour, alpha))
+        text.DrawString(g, words_, -1, self.fonts[font], (F * 4)(x, y, w, h), self.line, self.brush)
 
     def draw_square(self, g, tile, x, y, show, ink, t):
         u, half = self.u, self.square / 2
@@ -959,6 +1136,7 @@ class Apps(Folders):
         if on:
             self.scan_at = 0.0
         self.carried, self.dirty = on, True
+        self.dwell_at, self.over, self.brought = 0.0, None, None
         self.glow.to = 0.6 if on else 0.0
         self.trail = (0.0, 0.0)
         if on:
@@ -967,21 +1145,136 @@ class Apps(Folders):
             self.point(None)
             self.linger()
 
+    def peek_at(self, tile):
+        """Show the windows of an app as live previews, or none any more."""
+        self.next, self.next_at, self.slot = None, 0.0, None
+        if tile not in self.tiles or len(tile.windows) < 2 or not self.opened:
+            tile = None
+        if tile is None and self.peeking is None:
+            return
+        self.peeking, self.shown.x, self.shown.to = tile, 0.0, 0.0
+        self.shown.v = 0.0
+        self.peek_of = list(tile.windows) if tile else []
+        self.titles = [self.short(title(h), tile.name) for h in self.peek_of]
+        if tile:
+            if not self.peek:
+                self.peek = Peek(self.hwnd)
+            spots, line = self.slots_of(tile), 21 * self.u
+            left, top = (math.floor(min(s[1][i] for s in spots)) for i in (0, 1))
+            right, bottom = (math.ceil(max(s[1][i] for s in spots)) for i in (2, 3))
+            edge = 5 * self.u
+            self.peek.show(left, top, right - left, bottom - top, [
+                (h, (round(a - left + edge), round(b - top + edge), round(c - left - edge),
+                     round(d - top - line))) for h, (a, b, c, d) in spots])
+        elif self.peek:
+            self.peek.close()
+            self.peek = None
+        self.dirty = True
+        self.aim()
+
+    peek_of, titles = (), ()
+
+    @staticmethod
+    def short(words_, name):
+        """A window's title without the app's name at its end: that is known already."""
+        head, dash, tail = words_.rpartition(" - ")
+        tail, name = tail.lower(), name.lower()
+        return head if dash and head.strip() and tail and (tail in name or name in tail) else words_
+
+    def consider(self, row, slot):
+        """The pointer is here: whose windows should be showing in a moment?"""
+        if slot != self.slot:
+            self.slot, self.dirty = slot, True
+            for i, s in enumerate(self.glints):
+                s.to = float(i == slot)
+        want = self.peeking
+        if slot is None and row is not None and row >= 0 and not self.lifted:
+            tile = self.tiles[row] if row < len(self.tiles) else None
+            want = tile if tile and len(tile.windows) > 1 else None
+        if want is self.peeking:
+            self.next_at = 0.0
+        elif want is not self.next or not self.next_at:
+            self.next = want
+            self.next_at = time.perf_counter() + (NEXT_S if self.peeking else PEEK_S)
+
     def hover_with(self):
-        """Something is being dragged across the squares."""
-        row = self.row_at(*cursor())
+        """Something is being dragged across the dock. Says whether it can be dropped
+        here: on a preview it cannot, as it is the window that should have it."""
+        x, y = cursor()
+        row, slot = self.row_at(x, y), self.slot_at(x, y)
         if row != self.row:
             self.dirty = True
         self.point(row)
+        self.consider(row, slot)
         self.target = self.tiles[row] if row is not None and row < len(self.tiles) else None
+        over = self.target
+        if slot is not None:
+            over = self.peeking.windows[slot]
+        elif over and len(over.windows) != 1:
+            over = None                             # none to bring, or its previews come
+        if over is not self.over:
+            self.over, self.brought = over, None
+            self.dwell_at = time.perf_counter() + HOLD_ON_S if over else 0.0
+        return slot is None
+
+    over = None
+
+    def bring_up(self):
+        """As the taskbar does: hold a file over an app, or over one of its previews, and
+        that window comes forward for the file to be dropped there."""
+        self.dwell_at = 0.0
+        hwnd = self.over.windows[0] if isinstance(self.over, Tile) and self.over.windows else self.over
+        if self.carried and hwnd and not isinstance(hwnd, Tile) and wins.IsWindow(hwnd):
+            self.raise_up(hwnd)
+            self.brought, self.dirty = self.over, True
+
+    @staticmethod
+    def raise_up(hwnd):
+        """To the front without the focus, which belongs to whoever is dragging."""
+        if wins.IsIconic(hwnd):
+            wins.ShowWindowAsync(hwnd, 4)
+        if wins.GetWindowLongPtrW(hwnd, -20) & 0x8:
+            user.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x4013)
+        else:
+            for place in (-1, -2):                  # over everything, then not for ever
+                user.SetWindowPos(hwnd, place, 0, 0, 0, 0, 0x4013)
 
     def hovered(self):
         opening = self.open_at
         super().hovered()
         if self.open_at and not opening:
             self.scan_at = 0.0                      # be up to date by the time it is open
+        if self.opened and not self.pressed and not self.wary:
+            x, y = cursor()
+            self.consider(self.row_at(x, y), self.slot_at(x, y))
+
+    def left(self):
+        self.next_at = 0.0
+        super().left()
+
+    def furl(self):
+        if self.opened and not self.pinned:
+            self.peek_at(None)
+        super().furl()
+        if self.pinned:
+            self.peek_at(None)                      # it stays, its previews do not
+
+    def linger(self, long=shelf.SHUT_S):
+        super().linger(long)
+        if self.pinned and self.peeking:
+            self.next, self.next_at = None, time.perf_counter() + long
+
+    def let_go(self, click):
+        slot = self.slot_at(*cursor()) if self.pressed and not self.moved and click else None
+        super().let_go(click)
+        if slot is not None and slot == self.press_slot and slot < len(self.peeking.windows):
+            self.show(self.peeking.windows[slot])
+            self.wary, self.hover = not self.pinned, False
+            self.scan_at = time.perf_counter() + 0.25
+            self.linger(0.16)
 
     def press(self):
+        self.press_slot = self.slot_at(*cursor())
         super().press()
         if self.hold_at:
             self.hold_at = time.perf_counter() + HOLD_S     # squares have no grips
@@ -1037,6 +1330,8 @@ class Apps(Folders):
         self.fetch()
 
     def close(self):
+        if self.peek:
+            self.peek.clear()                       # its window went with the dock's
         for t in self.tiles:
             t.drop_icon()
         desk.UnregisterClassW("FluentApps", kernel.GetModuleHandleW(None))

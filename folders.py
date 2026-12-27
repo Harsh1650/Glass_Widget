@@ -9,7 +9,8 @@ its right, and it comes loose: drag it up or down to rearrange the list, or off 
 glass to copy it wherever it is dropped. Right-click a name for the rest.
 
 Drag the closed disc, or the handle at the top of the list, to place the widget.
-Ctrl + wheel resizes it.
+Ctrl + wheel resizes it. A disc that is in the way when another widget opens glides
+aside, and comes back when that has closed.
 
 The glass, the springs and the window come from status_ring.py next to this file.
 It runs as its own program because Windows lets each program watch the screen only
@@ -42,6 +43,7 @@ STEP = 1.09                     # one notch of resizing
 OPEN_S, SHUT_S = 0.10, 0.35     # how long to point at it, or away, before it moves
 HOLD_S, GRIP_S = 0.32, 0.14     # how long to hold a name, or its grip, to free it
 NEWS = 0x8001                   # a message to itself: an errand is done
+FAMILY = "FluentFolders", "FluentApps"          # those that open, and give way
 VIOLET = ((190, 140, 255), (124, 70, 214))
 TEAL = ((84, 214, 208), (0, 140, 142))
 HUES = (AIR, AMBER, GREEN, VIOLET, RED, TEAL)
@@ -57,7 +59,9 @@ shell = bind("shell32", """
     SHCreateItemFromParsingName:uwppp SHDoDragDrop:upppup
 """)
 desk = bind("user32", "PostMessageW:ipuzl AllowSetForegroundWindow:iu FindWindowW:pwp "
-                      "GetWindowRect:ipp UnregisterClassW:iwp")
+                      "GetWindowRect:ipp UnregisterClassW:iwp FindWindowExW:pppwp "
+                      "SetPropW:ipwp GetPropW:ppw RegisterWindowMessageW:uw "
+                      "GetAsyncKeyState:ii")
 drag = bind("ole32", """
     OleInitialize:ip OleUninitialize:v RegisterDragDrop:ipp RevokeDragDrop:ip
     ReleaseStgMedium:vp OleSetClipboard:up OleFlushClipboard:u
@@ -244,6 +248,23 @@ def downloads():
     return out
 
 
+def packed(box):
+    """Four whole numbers of a screen's size as one, to hang on a window."""
+    out = 0
+    for v in box:
+        out = out << 16 | round(v) & 0xFFFF
+    return out or 1
+
+
+def unpacked(value):
+    return tuple(ctypes.c_short(value >> n & 0xFFFF).value for n in (48, 32, 16, 0))
+
+
+def shared(a, b):
+    """How much of a screen two boxes (left, top, right, bottom) both cover."""
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
 class Landing:
     """What Windows talks to when something is dragged over the widget: a COM object
     made of seven plain functions. It only ever takes files and folders."""
@@ -355,6 +376,9 @@ class Folders(Ring):
 
         self.opened = False                         # a list, or on its way to be one
         self.anchor, self.loose = (0, 0), False     # the window's middle; is it oversized
+        self.rest, self.back_at = None, 0.0         # its own place, while it gives way
+        self.gx, self.gy = Spring(0.0, 0.42, 0.80, 0.2), Spring(0.0, 0.42, 0.80, 0.2)
+        self.gliding = False
         self.pressed = self.moved = self.hover = self.closing = False
         self.wary = self.carried = self.held = self.picking = False
         self.open_at = self.shut_at = self.unfurled = self.save_at = 0.0
@@ -372,6 +396,10 @@ class Folders(Ring):
 
         self._window()
         self.glass.hwnd = self.hwnd
+        # Only widgets with the same settings are family; a second set is not.
+        self.kin = zlib.crc32(os.path.dirname(CFG).lower().encode()) or 1
+        desk.SetPropW(self.hwnd, "GlassKin", self.kin)
+        self.ping = desk.RegisterWindowMessageW("GlassWidgetMoved")
         self.landing = Landing(self.carry, self.add)
         drag.RegisterDragDrop(self.hwnd, self.landing.address)
         self.place(cfg)
@@ -384,6 +412,7 @@ class Folders(Ring):
         self.last = time.perf_counter()
         self.step()
         user.ShowWindow(self.hwnd, 8)
+        self.give_way()
 
     # -- settings ------------------------------------------------------------
 
@@ -416,7 +445,7 @@ class Folders(Ring):
         """Written whole beside the old one and then swapped, so that a power cut
         cannot leave half a list."""
         self.save_at = 0.0
-        x, y = self.home
+        x, y = self.rest or self.home
         try:
             os.makedirs(os.path.dirname(CFG), exist_ok=True)
             with open(CFG + ".new", "w", encoding="utf-8") as f:
@@ -530,13 +559,140 @@ class Folders(Ring):
     def rows(self):
         return len(self.folders) + (len(self.folders) < MOST)
 
+    def shape(self):
+        """What the glass is, or is on its way to be: middle, half width and height."""
+        if self.opened:
+            return (*self.spot, self.HX, self.HY)
+        return (*self.home, self.r0, self.r0)
+
+    def widest(self):
+        """The largest it gets from here, for its window to have room for."""
+        return (*self.spot, self.HX, self.HY)
+
     def beside_home(self):
-        """Where the list goes: over the disc, growing towards the open screen."""
+        """Where the list goes: over the disc, growing towards the open screen, but
+        sooner another way than over the ring or a list that is open. A disc in the
+        way counts for less, as it can move."""
         (x, y), r = self.home, self.r0
         left, top, right, bottom = self.work_area(x, y)
-        x += (self.HX - r) * (1 if x < (left + right) / 2 else -1)
-        y += (self.HY - r) * (1 if y < (top + bottom) / 2 else -1)
-        return self.on_screen(x, y, self.HX, self.HY)
+        across, down = 1 if x < (left + right) / 2 else -1, 1 if y < (top + bottom) / 2 else -1
+        taken = [(box, 1.0 if kind == "disc" else 4.0) for _, box, kind in self.others()]
+        best = None
+        for i, (a, b) in enumerate(((1, 1), (1, -1), (-1, 1), (-1, -1))):
+            mx, my = self.on_screen(x + (self.HX - r) * across * a, y + (self.HY - r) * down * b,
+                                    self.HX, self.HY)
+            box = mx - self.HX, my - self.HY, mx + self.HX, my + self.HY
+            # From some places it cannot grow that way and still cover its disc.
+            if abs(mx - x) > self.HX - r + 1 or abs(my - y) > self.HY - r + 1:
+                continue
+            cost = sum(shared(box, b) * weight for b, weight in taken)
+            if best is None or cost < best[0] - 1:
+                best = cost, (mx, my)
+        return best[1] if best else self.on_screen(x, y, self.HX, self.HY)
+
+    # -- the others ----------------------------------------------------------
+
+    def others(self):
+        """The other widgets on the screen, as (window, box, kind): a "disc" can give
+        way, a "list" is open, and the "ring" stays where it is put."""
+        out = []
+        for name in FAMILY:
+            hwnd = desk.FindWindowExW(None, None, name, None)
+            while hwnd:
+                if hwnd != self.hwnd and desk.GetPropW(hwnd, "GlassKin") == self.kin:
+                    box = desk.GetPropW(hwnd, "GlassShape")
+                    if box:
+                        out.append((hwnd, unpacked(box),
+                                    "list" if desk.GetPropW(hwnd, "GlassOpen") else "disc"))
+                hwnd = desk.FindWindowExW(None, hwnd, name, None)
+        ring, box = desk.FindWindowW("FluentStatusRing", None), (ctypes.c_long * 4)()
+        if ring and desk.GetWindowRect(ring, box):
+            x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            r = (box[2] - box[0]) / 2 / 1.42        # the rest is room for its shadow
+            out.append((ring, (x - r, y - r, x + r, y + r), "ring"))
+        return out
+
+    def announce(self):
+        """Let the others know where this one is, or will be in a moment."""
+        x, y, w, h = self.shape()
+        now = packed((x - w, y - h, x + w, y + h)), int(self.opened)
+        if now == self.told:
+            return
+        self.told = now
+        desk.SetPropW(self.hwnd, "GlassShape", now[0])
+        desk.SetPropW(self.hwnd, "GlassOpen", now[1] or None)
+        for hwnd, _, _ in self.others():
+            desk.PostMessageW(hwnd, self.ping, 0, 0)
+
+    told = ping = None
+
+    def give_way(self):
+        """Another widget opened, closed or moved. A disc that is under one makes room
+        for it, and goes home when it can."""
+        if self.opened or self.pressed or self.closing:
+            return
+        rest, r, gap = self.rest or self.home, self.r0, 10 * self.dpr
+        others = self.others()
+        lists = [box for _, box, kind in others if kind == "list"]
+        meets = lambda x, y, boxes, g: any(
+            shared((x - r - g, y - r - g, x + r + g, y + r + g), b) for b in boxes)
+        if not meets(*rest, lists, 0):
+            if self.rest and not self.gliding:      # its place is free again
+                if time.perf_counter() >= self.back_at > 0:
+                    self.glide(rest)
+                elif not self.back_at:
+                    self.back_at = time.perf_counter() + 0.30
+            return
+        if not meets(*self.home, lists, 0):
+            return                                  # out of the way already
+        places = []
+        for left, top, right, bottom in lists:
+            xs, ys = (left - gap - r, right + gap + r), (top - gap - r, bottom + gap + r)
+            along = lambda at, a, b: [at] + [v for k in (1, 2, 3) for v in (at - 2 * k * r, at + 2 * k * r)] \
+                + [a + r, b - r]
+            places += [(x, y) for x in xs for y in along(rest[1], top, bottom)]
+            places += [(x, y) for y in ys for x in along(rest[0], left, right)]
+        taken = [box for _, box, _ in others]
+        free = [p for p in {self.on_screen(*p) for p in places} if not meets(*p, taken, 4 * self.dpr)]
+        if free:
+            self.rest = rest
+            self.glide(min(free, key=lambda p: math.dist(p, self.home)))
+
+    def glide(self, to):
+        self.gx.jump(self.home[0])
+        self.gy.jump(self.home[1])
+        self.gx.to, self.gy.to = map(float, to)
+        self.gliding, self.back_at, self.open_at = True, 0.0, 0.0
+
+    def go_along(self, dt):
+        """One step of a glide: everything moves together, stretched a little by it."""
+        was = self.gx.x, self.gy.x
+        self.gx.step(dt)
+        self.gy.step(dt)
+        dx, dy = self.gx.x - was[0], self.gy.x - was[1]
+        self.home, self.spot, self.anchor = (
+            (x + dx, y + dy) for x, y in (self.home, self.spot, self.anchor))
+        for spring, by in ((self.px, dx), (self.py, dy)):
+            spring.x += by
+            spring.to += by
+        gain = 0.000062 / self.dpr
+        self.sx.to, self.sy.to = (clamp(v * gain, -0.12, 0.12) for v in (self.gx.v, self.gy.v))
+        if not self.gx.v and not self.gy.v:
+            self.settle_down()
+
+    def settle_down(self):
+        """The glide is over, or something more important came up."""
+        self.gliding, self.sx.to, self.sy.to = False, 0.0, 0.0
+        was = [round(s - h) for s, h in zip(self.spot, self.home)]
+        self.home = tuple(map(round, self.home))
+        if self.home == self.rest:
+            self.rest = None
+        self.spot = self.beside_home()
+        self.aim(jump=not self.opened)
+        if [s - h for s, h in zip(self.spot, self.home)] != was:
+            self.layout()
+        else:
+            self.anchor = tuple(map(round, self.anchor))
 
     def layout(self, scale=None):
         """Bitmaps for a given size of list; the only place they are replaced.
@@ -547,8 +703,8 @@ class Folders(Ring):
         self.drop_surfaces()
         self.measure()
         now = self.px.x, self.py.x, self.hx.x, self.hy.x
-        ends = (*self.home, self.r0, self.r0), (*self.spot, self.HX, self.HY)
-        self.R = max(self.HX, self.HY, self.r0, self.hx.x, self.hy.x)
+        ends = (*self.home, self.r0, self.r0), self.widest()
+        self.R = max(*self.widest()[2:], self.r0, self.hx.x, self.hy.x)
         self.anchor, half = self.around(*ends, now)
         self.loose = half > self.around(*ends)[1] + 1
         self.margin = math.ceil(max(14 * self.dpr, self.r0 * 0.42))
@@ -574,13 +730,12 @@ class Folders(Ring):
 
     def aim(self, jump=False):
         """Send the glass to the shape and place it should have."""
-        x, y = self.spot if self.opened else self.home
-        w, h = (self.HX, self.HY) if self.opened else (self.r0, self.r0)
-        for spring, to in ((self.px, x), (self.py, y), (self.hx, w), (self.hy, h)):
+        for spring, to in zip((self.px, self.py, self.hx, self.hy), self.shape()):
             if jump:
                 spring.jump(to)
             else:
                 spring.to = float(to)
+        self.announce()
 
     def refit(self):
         """The list or its size changed."""
@@ -594,7 +749,7 @@ class Folders(Ring):
     def keep_on_screen(self, jump=False):
         """The screens changed: be where one is, at once."""
         self.measure()
-        self.home = self.on_screen(*self.home)
+        self.home, self.rest, self.gliding = self.on_screen(*(self.rest or self.home)), None, False
         self.spot = self.beside_home()
         self.aim(jump=True)
         self.layout()
@@ -603,7 +758,11 @@ class Folders(Ring):
         self.open_at = self.shut_at = 0.0
         if self.opened or self.closing:
             return
+        if self.gliding:
+            self.settle_down()
+        self.look_round()
         self.opened = True
+        user.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x13)    # over the other widgets
         for s, response, damping in ((self.px, 0.34, 0.78), (self.hx, 0.34, 0.78),
                                      (self.py, 0.42, 0.76), (self.hy, 0.42, 0.76),
                                      (self.open, 0.46, 1.0)):
@@ -612,6 +771,13 @@ class Folders(Ring):
         self.open.to, self.pop.to = 1.0, 1.0
         self.aim()
         self.sweep()
+
+    def look_round(self):
+        """The others may have moved since: is this still the best way to open?"""
+        spot = self.beside_home()
+        if spot != self.spot:
+            self.spot = spot
+            self.layout()
 
     def furl(self):
         self.open_at = self.shut_at = 0.0
@@ -626,6 +792,7 @@ class Folders(Ring):
         self.pop.v += 0.8
         self.light.v -= 4.0
         self.aim()
+        self.back_at = time.perf_counter() + 0.45   # is it in the way of another now?
 
     def linger(self, long=SHUT_S):
         """Close in a while, unless something keeps it open."""
@@ -672,12 +839,12 @@ class Folders(Ring):
                 glass.hang(self.paper.pic, bounds)
                 return True
             return False
-        if self.pressed and self.moved:
+        if self.pressed and self.moved or self.gliding:
             self.roam = now + 1.0
         need = bounds
         if now > self.roam:
-            (x, y), (sx, sy) = self.home, self.spot
-            r, wide_r = 1.6 * self.r0, 1.55 * max(self.HX, self.HY)
+            (x, y), (sx, sy, sw, sh) = self.home, self.widest()
+            r, wide_r = 1.6 * self.r0, 1.55 * max(sw, sh)
             need = (max(bounds[0], math.floor(min(x - r, sx - wide_r))),
                     max(bounds[1], math.floor(min(y - 1.6 * r, sy - wide_r))),
                     min(bounds[2], math.ceil(max(x + r, sx + wide_r))),
@@ -708,6 +875,8 @@ class Folders(Ring):
             dx, dy = self.px.x - was[0], self.py.x - was[1]
             self.home, self.spot, self.anchor = (
                 (x + dx, y + dy) for x, y in (self.home, self.spot, self.anchor))
+        if self.gliding:
+            self.go_along(dt)
         while self.news:
             self.hear(*self.news.pop(0))
         if self.open_at and now >= self.open_at and not self.pressed:
@@ -719,6 +888,14 @@ class Folders(Ring):
         busy = self.hover and not self.wary or self.pressed or self.carried or self.held
         if self.shut_at and now >= self.shut_at and not busy:
             self.furl()
+        if self.back_at and now >= self.back_at:
+            if (self.opened or self.pressed or self.carried or self.hover
+                    or desk.GetAsyncKeyState(1) & 0x8000):
+                self.back_at = now + 0.30           # not from under a hand, or a dragged file
+            else:
+                self.give_way()
+                if now >= self.back_at:
+                    self.back_at = 0.0
         if self.failed[0] and now >= self.failed[1]:
             self.failed, self.dirty = (None, 0.0), True
 
@@ -735,7 +912,8 @@ class Folders(Ring):
             return 0.0
         if self.loose and not (self.hx.v or self.hy.v or self.px.v or self.py.v):
             self.layout()                           # settled: no larger than it need be
-        active |= now - self.swept < SWEEP_S or now - self.rippled < 1.2 or self.dirty
+        active |= (now - self.swept < SWEEP_S or now - self.rippled < 1.2 or self.dirty
+                   or self.gliding)
         if now >= self.saver_due and not active:
             self.saver, self.saver_due = read_power()[1], now + 5.0
 
@@ -752,7 +930,7 @@ class Folders(Ring):
         if new and not self.look_gap:
             return 0.0
         times = [t for t in (self.look_due, self.open_at, self.hold_at, self.save_at,
-                             self.failed[1],
+                             self.failed[1], self.back_at,
                              0.0 if busy else self.shut_at) if t]
         return max(0.002, min(times + [now + 1.0]) - time.perf_counter())
 
@@ -868,9 +1046,8 @@ class Folders(Ring):
     def present(self, at):
         """Show the glass and move the window in the same breath. What the mouse feels
         is a shape too faint to see, as big as the disc or the list will be."""
-        w, h = (self.HX, self.HY) if self.opened else (self.r0, self.r0)
-        to = self.spot if self.opened else self.home
-        x, y = self.C + to[0] - self.anchor[0], self.C + to[1] - self.anchor[1]
+        x, y, w, h = self.shape()
+        x, y = self.C + x - self.anchor[0], self.C + y - self.anchor[1]
         key = self.W, self.opened, w, h, round(x), round(y)
         if self.covered == key:
             self.glass.show()
@@ -1226,9 +1403,10 @@ class Folders(Ring):
     # -- input ---------------------------------------------------------------
 
     def inside(self, x, y):
+        mx, my, w, h = self.shape()
         if self.opened:
-            return abs(x - self.px.to) <= self.HX and abs(y - self.py.to) <= self.HY
-        return math.hypot(x - self.home[0], y - self.home[1]) <= self.r0
+            return abs(x - mx) <= w and abs(y - my) <= h
+        return math.hypot(x - mx, y - my) <= w
 
     def row_at(self, x, y):
         if not self.opened or not self.inside(x, y):
@@ -1270,6 +1448,7 @@ class Folders(Ring):
             self.shut_at = 0.0 if not self.wary else self.shut_at
             self.point(self.row_at(x, y))
         elif not self.wary and not self.open_at and self.inside(x, y):
+            self.look_round()
             self.open_at = time.perf_counter() + OPEN_S
             self.pop.to = 1.03
 
@@ -1285,6 +1464,8 @@ class Folders(Ring):
         x, y = cursor()
         if not self.inside(x, y) or self.closing:
             return
+        if self.gliding:
+            self.settle_down()
         self.pressed, self.moved, self.open_at = True, False, 0.0
         self.press_at, self.press_row, now = (x, y), self.row_at(x, y), time.perf_counter()
         self.stir = 0.0
@@ -1312,6 +1493,7 @@ class Folders(Ring):
             self.point(self.row_at(*cursor()))
         elif self.moved:
             self.wary = not self.opened             # put down: do not spring open now
+            self.rest = None                        # and this is its place from now on
             self.drop_here()
         elif click and not self.opened:
             self.wary = False
@@ -1356,6 +1538,11 @@ class Folders(Ring):
     def quit(self):
         self.closing = True
         self.save_cfg()
+        if self.opened:                             # leave the others their places
+            desk.SetPropW(self.hwnd, "GlassOpen", None)
+            desk.SetPropW(self.hwnd, "GlassShape", None)
+            for hwnd, _, _ in self.others():
+                desk.PostMessageW(hwnd, self.ping, 0, 0)
         self.fold.tune(0.40, 1.0)
         self.fold.to = 0.0
 
@@ -1426,6 +1613,8 @@ class Folders(Ring):
             self.step()
         elif msg == NEWS:
             pass                                                    # step() reads it
+        elif msg == self.ping:
+            self.give_way()
         elif msg == 0x02E0:                                         # new DPI
             self.dpr = (wp & 0xFFFF) / 96.0
             self.keep_on_screen()
