@@ -10,7 +10,8 @@ and small, to choose from.
 
 Drop a file on a square to open it with that app, or anywhere else to keep it here. Hold
 it there instead and the app's window comes forward, for the file to be dropped in that;
-of several windows it shows the previews, to be held over in the same way.
+of several windows it shows the previews, to be held over in the same way. The X on a
+preview closes that window. With nothing pointed at, the top line tells the time.
 Click + to choose from all installed apps. Hold a square and it comes loose, to be put
 somewhere else. Right-click one for its windows and the rest.
 
@@ -40,12 +41,11 @@ shelf.CFG = os.path.join(os.path.dirname(shelf.CFG), "apps.json")
 shelf.MOST = MOST = 30
 APPS = "shell:AppsFolder\\"
 CALM, KEEN = 2.0, 0.4           # seconds between looks at what is open: shut, and open
-PEEK_S, NEXT_S, HOLD_ON_S = 0.45, 0.28, 0.55    # before previews show, change, or a window
-                                                # comes forward for a file held over it
+HOLD_ON_S = 0.55                # how long to hold a file over a window to bring it forward
 
 draw2 = bind("gdiplus", """
     CreateLineBrush:ippuuip CreateImageAttributes:ip DisposeImageAttributes:ip
-    SetImageAttributesColorMatrix:ipiippi SetStringFormatAlign:ipi
+    SetImageAttributesColorMatrix:ipiippi
 """, "Gdip")
 wins = bind("user32", """
     EnumWindows:ipp IsWindowVisible:ip GetWindow:ppu GetWindowTextLengthW:ip
@@ -54,7 +54,7 @@ wins = bind("user32", """
 """)
 proc = bind("kernel32", """
     OpenProcess:puiu CloseHandle:ip QueryFullProcessImageNameW:iuupp
-    GetApplicationUserModelId:uppp
+    GetApplicationUserModelId:uppp GetTimeFormatEx:ipupppi GetDateFormatEx:ipupwpip
 """)
 proc.QueryFullProcessImageNameW.argtypes = [P, U, P, P]
 look = bind("dwmapi", """
@@ -250,6 +250,14 @@ class Watcher:
             and title(h).endswith((" for the dock", " for the widget")))], wins.GetForegroundWindow()
 
 
+def time_and_day():
+    """As Windows is set to write the time."""
+    hour, day = ctypes.create_unicode_buffer(40), ctypes.create_unicode_buffer(40)
+    proc.GetTimeFormatEx(None, 2, None, None, hour, 40)
+    proc.GetDateFormatEx(None, 0, None, "ddd d MMM", day, 40, None)
+    return hour.value, day.value
+
+
 def title(hwnd):
     out = ctypes.create_unicode_buffer(300)
     wins.GetWindowTextW(hwnd, out, 300)
@@ -438,18 +446,6 @@ class Peek:
         user.DestroyWindow(self.hwnd)
 
 
-class Spot(Landing):
-    """Where things are dropped: here it matters on which square."""
-    on_over = staticmethod(lambda: True)
-
-    def over(self, me, keys, at, effect):
-        welcome = self.takes and self.on_over()
-        super().over(me, keys, at, effect)
-        if not welcome:
-            effect[0] = 0
-        return 0
-
-
 class Lens(Pane):
     """The same glass; the small pane that rises from it is the square pointed at."""
     raised = staticmethod(lambda: None)
@@ -461,7 +457,7 @@ class Lens(Pane):
         return super().draw(*args)
 
 
-shelf.Landing, shelf.Pane = Spot, Lens
+shelf.Pane = Lens
 
 
 class Apps(Folders):
@@ -491,12 +487,9 @@ class Apps(Folders):
         self.bar_y = Spring(0.0, 0.20, 0.86, 0.004)
         self.jobs, self.watcher = queue.SimpleQueue(), Watcher()
         self.scan_at, self.scanning, self.target = 0.0, False, None
-        self.peek, self.peeking = None, None        # the previews, and whose they are
-        self.next, self.next_at = None, 0.0         # whose they will be, and when
-        self.shown = Spring(0.0, 0.26, 1.0, 0.004)  # how clearly they are seen
-        self.slot = self.press_slot = None          # the one pointed at, or pressed
-        self.glints = [Spring(0.0, 0.20, 1.0, 0.004) for _ in range(6)]
-        self.above, self.reserve = False, 0         # which side they open on; room kept
+        self.peek = None                            # the sheet the previews are drawn on
+        self.clock, self.clock_at = ("", ""), 0.0   # the time, and when it is another
+        self.on_cross = self.press_cross = False    # over the X of a preview; pressed there
         self.dwell_at, self.brought = 0.0, None     # a file is held over a window: until
         self.said = ""                              # what the top line says, as it fades
         self.asking = Spring(0.0, 0.22, 1.0, 0.004)
@@ -505,9 +498,8 @@ class Apps(Folders):
         for i in (0, 6, 12, 24):
             self.see_through[i] = 1.0
         super().__init__()
-        self.inks += [self.asking, self.shown] + self.glints
+        self.inks.append(self.asking)
         self.glass.raised = self.lens
-        self.landing.on_over = self.hover_with
         threading.Thread(target=self.work, daemon=True).start()
         self.fetch()
 
@@ -572,16 +564,7 @@ class Apps(Folders):
         self.cols = min(n, int(clamp(math.ceil(math.sqrt(n * 1.7)), 4, 7)))
         super().measure()
         u = self.u
-        if len(self.fonts) == 1:
-            family, font = P(), P()
-            for name in ("Segoe UI Variable Text", "Segoe UI"):
-                if not text.CreateFontFamilyFromName(name, None, byref(family)):
-                    break
-            text.CreateFont(family, 12.5 * u, 0, 2, byref(font))
-            small = P()
-            text.CreateFont(family, 11.0 * u, 0, 2, byref(small))
-            text.DeleteFontFamily(family)
-            self.fonts += [font, small]
+
         self.square, self.pitch = 2 * round(25 * u), 2 * round(25 * u) + round(8 * u)
         self.side, self.head = round(14 * u), round(30 * u)
         self.art = 2 * round(16.5 * u)              # an icon's width, exact to the pixel
@@ -606,26 +589,6 @@ class Apps(Folders):
         """How much is added for the previews that are open."""
         return self.strip(len(self.peeking.windows))[3] if self.peeking else 0
 
-    def shape(self):
-        x, y, w, h = super().shape()
-        more = self.taller() if self.opened else 0
-        return x, y + (-more if self.above else more) / 2, w, h + more / 2
-
-    def widest(self):
-        """The squares never move for the previews: these open on whichever side of the
-        dock there is room."""
-        x, y = self.spot
-        top, bottom = self.work_area(x, y)[1::2]
-        if not self.peeking:
-            self.above = bottom - (y + self.HY) < self.reserve + 4 * self.dpr \
-                and y - self.HY - top > bottom - (y + self.HY)
-        return x, y + (-self.reserve if self.above else self.reserve) / 2, self.HX, \
-            self.HY + self.reserve / 2
-
-    def lead(self):
-        """How far down the squares are in the glass, with previews opening above."""
-        return max(0.0, 2 * (self.hy.x - self.HY)) if self.above else 0.0
-
     def slots_of(self, tile):
         """Where its previews are, on the screen: (window, box) pairs."""
         there = tile.windows[:len(self.glints)]
@@ -640,11 +603,27 @@ class Apps(Folders):
             out.append((hwnd, (left, at, left + w, at + h)))
         return out
 
-    def slot_at(self, x, y):
-        if not self.peeking or not self.opened:
-            return None
-        return next((i for i, (_, (a, b, c, d)) in enumerate(self.slots_of(self.peeking))
-                     if a <= x < c and b <= y < d), None)
+    def cross_at(self, x, y):
+        """Whether a point is on the X of a preview, at the end of its title."""
+        slot = self.slot_at(x, y)
+        if slot is None or self.carried:
+            return False
+        _, (a, b, c, d) = self.slots_of(self.peeking)[slot]
+        return x > c - 23 * self.u and y > d - 22 * self.u
+
+    def subject(self, row):
+        """An app has something to show when it has several windows."""
+        tile = self.tiles[row] if row < len(self.tiles) else None
+        return tile if tile and len(tile.windows) > 1 else None
+
+    def look_into(self, whose):
+        pass                                        # Windows has them ready
+
+    def held_files(self):
+        return ()
+
+    def start_up(self):
+        pass
 
     # -- what is open --------------------------------------------------------
 
@@ -679,17 +658,13 @@ class Apps(Folders):
             self.jobs.put(("scan", self.watcher, ()))
         if self.dwell_at and now >= self.dwell_at:
             self.bring_up()
-        if self.next_at and now >= self.next_at:
-            self.peek_at(self.next)
-        if self.peeking and self.pressed and self.moved:
-            self.peek_at(None)
+        if now >= self.clock_at and (self.opened or not self.clock_at):
+            self.clock, self.dirty = time_and_day(), True
+            self.clock_at = now + 60.02 - time.time() % 60
         wait = super().step()
         if self.peek:
-            # They come up once the glass has made room, and go before it closes.
-            room = clamp(2 * (self.hy.x - self.HY) / max(1, self.taller())) if self.peeking else 0
-            self.shown.to = float(room > 0.86)
             self.peek.fade(round(255 * clamp(self.shown.x)) if self.peeking else 0)
-        for at in (self.dwell_at, self.next_at):
+        for at in (self.dwell_at, self.clock_at if self.opened else 0.0):
             if at:
                 wait = min(wait, max(0.002, at - time.perf_counter()))
         if self.scanning:
@@ -849,7 +824,8 @@ class Apps(Folders):
             return "Can\u2019t open %s" % (bad.name if bad else "it")
         if self.slot is not None and self.peeking:
             if not self.carried:
-                return self.titles[self.slot] if self.slot < len(self.titles) else ""
+                return ("Close this window" if self.on_cross
+                        else self.titles[self.slot] if self.slot < len(self.titles) else "")
             there = self.peeking.windows
             return ("Drop it in the window" if self.slot < len(there) and self.brought == there[self.slot]
                     else "Hold it here")
@@ -877,18 +853,19 @@ class Apps(Folders):
         self.asking.to = float(bool(say))
         self.said = say or self.said
         talk = self.asking.x
-        if talk < 0.996:                            # the handle, when there is nothing to say
-            self.box(-15 * u * (1 - 0.4 * talk), top + 13 * u, 30 * u * (1 - 0.4 * talk), 3.6 * u,
-                     1.8 * u)
-            self.fill(g, ink, 0.24 * come * (1 - talk))
+        self.box(-14 * u, top + 5.0 * u, 28 * u, 3.0 * u, 1.5 * u)      # the handle
+        self.fill(g, ink, 0.24 * come)
+        line = left + 10 * u, top + 8 * u, wide_ - 20 * u, self.head - 8 * u
+        if talk < 0.996:                            # the time, when there is nothing to say
+            hour, day = self.clock
+            half = self.length(hour, 1) + self.length(day, 1)
+            at = -half / 2
+            self.write(g, hour, at, line[1], half, line[3], ink, (1 - talk) * come, 1)
+            self.write(g, day, at + self.length(hour, 1), line[1], half, line[3], ink,
+                       0.62 * (1 - talk) * come, 1)
         if talk > 0.004 and self.said:
             red = self.failed[0] and say
-            gp.SetSolidFillColor(self.brush, argb(mix(*RED, t) if red else ink, talk * come))
-            draw2.SetStringFormatAlign(self.line, 1)
-            text.DrawString(g, self.said, -1, self.fonts[1],
-                            (F * 4)(left + 10 * u, top + 3 * u, wide_ - 20 * u, self.head - 4 * u),
-                            self.line, self.brush)
-            draw2.SetStringFormatAlign(self.line, 0)
+            self.write(g, self.said, *line, mix(*RED, t) if red else ink, talk * come, 1, 1)
         n = self.rows()
         for i in range(n):
             tile = self.tiles[i] if i < n - 1 else None
@@ -910,21 +887,24 @@ class Apps(Folders):
 
     def draw_slots(self, g, ink, t, show):
         """A frame for each preview, set into the glass, and its window's title."""
-        u, draw = self.u, self.line
-        draw2.SetStringFormatAlign(draw, 1)
+        u = self.u
         for i, (hwnd, (a, b, c, d)) in enumerate(self.slots_of(self.peeking)):
             a, b, c, d = a - self.px.x, b - self.py.x, c - self.px.x, d - self.py.x
             lit = self.glints[i].x
             self.box(a, b, c - a, d - b, 10 * u)
             self.fill(g, ink, lerp(0.07, 0.20, lit) * show)
             self.stroke(g, (255, 255, 255), 1.0 * u, lerp(0.16, 0.62, lit) * show)
-            self.write(g, self.titles[i], a + 5 * u, d - 21 * u, c - a - 10 * u, 20 * u, ink,
-                       lerp(0.72, 1.0, lit) * show, 2)
-        draw2.SetStringFormatAlign(draw, 0)
-
-    def write(self, g, words_, x, y, w, h, colour, alpha=1.0, font=0):
-        gp.SetSolidFillColor(self.brush, argb(colour, alpha))
-        text.DrawString(g, words_, -1, self.fonts[font], (F * 4)(x, y, w, h), self.line, self.brush)
+            cross = 0.0 if self.carried else lit    # the X makes room for itself
+            self.write(g, self.titles[i], a + 5 * u, d - 21 * u, c - a - (10 + 15 * cross) * u,
+                       20 * u, ink, lerp(0.72, 1.0, lit) * show, 2, 1)
+            if cross > 0.01:
+                x, y, r, on = c - 12.5 * u, d - 11.5 * u, 2.9 * u, self.on_cross and i == self.slot
+                self.box(x - 7.5 * u, y - 7.5 * u, 15 * u, 15 * u, 7.5 * u)
+                self.fill(g, mix(*RED, t) if on else ink, (0.95 if on else 0.14) * cross * show)
+                for way in (1, -1):
+                    gp.ResetPath(self.path)
+                    gp.AddPathBeziers(self.path, (F * 8)(*base.l8(x - r, y - r * way, x + r, y + r * way)), 4)
+                    self.stroke(g, (255, 255, 255) if on else ink, 1.4 * u, cross * show)
 
     def draw_square(self, g, tile, x, y, show, ink, t):
         u, half = self.u, self.square / 2
@@ -963,9 +943,7 @@ class Apps(Folders):
             gp.DrawImageRectRect(g, tile.icon.img, px, py, w, w, 0, 0, tile.icon.w, tile.icon.h,
                                  2, self.ghost, None, None)
         elif tile.name:
-            draw2.SetStringFormatAlign(self.line, 1)
-            self.write(g, tile.name[:2], x - half, y - half, 2 * half, 2 * half, ink, show)
-            draw2.SetStringFormatAlign(self.line, 0)
+            self.write(g, tile.name[:2], x - half, y - half, 2 * half, 2 * half, ink, show, 0, 1)
         if mark > 0.02:
             w = (4 + 9 * clamp(mark - 1)) * u * clamp(mark)
             self.box(x - w / 2, y + a - 5.6 * u, w, 2.6 * u, 1.3 * u)
@@ -1147,7 +1125,7 @@ class Apps(Folders):
 
     def peek_at(self, tile):
         """Show the windows of an app as live previews, or none any more."""
-        self.next, self.next_at, self.slot = None, 0.0, None
+        self.next, self.next_at, self.slot, self.on_cross = None, 0.0, None, False
         if tile not in self.tiles or len(tile.windows) < 2 or not self.opened:
             tile = None
         if tile is None and self.peeking is None:
@@ -1182,24 +1160,14 @@ class Apps(Folders):
         return head if dash and head.strip() and tail and (tail in name or name in tail) else words_
 
     def consider(self, row, slot):
-        """The pointer is here: whose windows should be showing in a moment?"""
-        if slot != self.slot:
-            self.slot, self.dirty = slot, True
-            for i, s in enumerate(self.glints):
-                s.to = float(i == slot)
-        want = self.peeking
-        if slot is None and row is not None and row >= 0 and not self.lifted:
-            tile = self.tiles[row] if row < len(self.tiles) else None
-            want = tile if tile and len(tile.windows) > 1 else None
-        if want is self.peeking:
-            self.next_at = 0.0
-        elif want is not self.next or not self.next_at:
-            self.next = want
-            self.next_at = time.perf_counter() + (NEXT_S if self.peeking else PEEK_S)
+        super().consider(row, slot)
+        cross = self.cross_at(*cursor())
+        if cross != self.on_cross:
+            self.on_cross, self.dirty = cross, True
 
-    def hover_with(self):
-        """Something is being dragged across the dock. Says whether it can be dropped
-        here: on a preview it cannot, as it is the window that should have it."""
+    def hover_with(self, keys=0, offer=5):
+        """Something is being dragged across the dock. Says what would become of it here:
+        on a preview nothing, as it is the window that should have it."""
         x, y = cursor()
         row, slot = self.row_at(x, y), self.slot_at(x, y)
         if row != self.row:
@@ -1215,9 +1183,15 @@ class Apps(Folders):
         if over is not self.over:
             self.over, self.brought = over, None
             self.dwell_at = time.perf_counter() + HOLD_ON_S if over else 0.0
-        return slot is None
+        if slot is not None or not self.landing.files:
+            return 0
+        return 4 if offer & 4 else offer & 1
 
     over = None
+
+    def take(self, paths, data, offer):
+        self.add(paths)
+        return 4 if offer & 4 else offer & 1
 
     def bring_up(self):
         """As the taskbar does: hold a file over an app, or over one of its previews, and
@@ -1244,37 +1218,24 @@ class Apps(Folders):
         super().hovered()
         if self.open_at and not opening:
             self.scan_at = 0.0                      # be up to date by the time it is open
-        if self.opened and not self.pressed and not self.wary:
-            x, y = cursor()
-            self.consider(self.row_at(x, y), self.slot_at(x, y))
 
-    def left(self):
-        self.next_at = 0.0
-        super().left()
-
-    def furl(self):
-        if self.opened and not self.pinned:
-            self.peek_at(None)
-        super().furl()
-        if self.pinned:
-            self.peek_at(None)                      # it stays, its previews do not
-
-    def linger(self, long=shelf.SHUT_S):
-        super().linger(long)
-        if self.pinned and self.peeking:
-            self.next, self.next_at = None, time.perf_counter() + long
-
-    def let_go(self, click):
-        slot = self.slot_at(*cursor()) if self.pressed and not self.moved and click else None
-        super().let_go(click)
-        if slot is not None and slot == self.press_slot and slot < len(self.peeking.windows):
-            self.show(self.peeking.windows[slot])
-            self.wary, self.hover = not self.pinned, False
-            self.scan_at = time.perf_counter() + 0.25
-            self.linger(0.16)
+    def pick_out(self, slot):
+        """A preview was clicked, or its X."""
+        if slot >= len(self.peeking.windows):
+            return
+        hwnd, on_cross = self.peeking.windows[slot], self.cross_at(*cursor())
+        if on_cross != self.press_cross:
+            return                                  # slid off it, or onto it: think again
+        self.scan_at = time.perf_counter() + 0.25
+        if on_cross:
+            desk.PostMessageW(hwnd, 0x10, 0, 0)     # as its own X does: it may ask to save
+            return
+        self.show(hwnd)
+        self.wary, self.hover = not self.pinned, False
+        self.linger(0.16)
 
     def press(self):
-        self.press_slot = self.slot_at(*cursor())
+        self.press_cross = self.cross_at(*cursor())
         super().press()
         if self.hold_at:
             self.hold_at = time.perf_counter() + HOLD_S     # squares have no grips

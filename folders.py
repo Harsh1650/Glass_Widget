@@ -4,9 +4,16 @@ It rests as a small disc. Point at it and it flows open into a list; click a nam
 and that folder or file opens, as a double-click would open it. A folder that is
 already open comes to the front instead.
 
-Drop folders or files on it to add them, or click "Add". Hold a name, or the grip at
-its right, and it comes loose: drag it up or down to rearrange the list, or off the
-glass to copy it wherever it is dropped. Right-click a name for the rest.
+Drop folders or files on it to add them, or click "Add". Dropped on a folder's name
+they are copied into that folder, or moved with Shift held down. Point at a folder for a
+moment and its newest files show, to open or to drag from there.
+
+The shelf collects files from anywhere, attachments in emails too. Drag it off the glass
+and all of them go together; then it is empty again.
+
+Hold a name, or the grip at its right, and it comes loose: drag it up or down to
+rearrange the list, or off the glass to copy it wherever it is dropped. Right-click a
+name for the rest.
 
 Drag the closed disc, or the handle at the top of the list, to place the widget.
 Ctrl + wheel resizes it. A disc that is in the way when another widget opens glides
@@ -42,26 +49,33 @@ SCALE_MAX = 1.0
 STEP = 1.09                     # one notch of resizing
 OPEN_S, SHUT_S = 0.10, 0.35     # how long to point at it, or away, before it moves
 HOLD_S, GRIP_S = 0.32, 0.14     # how long to hold a name, or its grip, to free it
+PEEK_S, NEXT_S = 0.45, 0.28     # how long to point before more shows, or changes
+NEWEST = 5                      # files shown of a folder, or of the shelf
+SHELF = {"shelf": True}         # stands for that row
 NEWS = 0x8001                   # a message to itself: an errand is done
 FAMILY = "FluentFolders", "FluentApps"          # those that open, and give way
 VIOLET = ((190, 140, 255), (124, 70, 214))
 TEAL = ((84, 214, 208), (0, 140, 142))
 HUES = (AIR, AMBER, GREEN, VIOLET, RED, TEAL)
+KINDS = {"pdf": RED, "doc": AIR, "docx": AIR, "xls": GREEN, "xlsx": GREEN, "xlsm": GREEN,
+         "csv": GREEN, "ppt": AMBER, "pptx": AMBER, "jpg": TEAL, "jpeg": TEAL, "png": TEAL,
+         "heic": TEAL, "zip": VIOLET, "msg": VIOLET, "eml": VIOLET}
 
 text = bind("gdiplus", """
     CreateFontFamilyFromName:iwpp CreateFont:ipfiip DeleteFont:ip DeleteFontFamily:ip
     CreateStringFormat:iiup SetStringFormatTrimming:ipi SetStringFormatLineAlign:ipi
     DeleteStringFormat:ip DrawString:ipwipppp MeasureString:ipwipppppp
-    SetTextRenderingHint:ipi
+    SetTextRenderingHint:ipi SetStringFormatAlign:ipi
 """, "Gdip")
 shell = bind("shell32", """
     ShellExecuteExW:ip DragQueryFileW:upupu SHGetKnownFolderPath:ipupp
-    SHCreateItemFromParsingName:uwppp SHDoDragDrop:upppup
+    SHCreateItemFromParsingName:uwppp SHDoDragDrop:upppup SHParseDisplayName:uwpppp
+    SHCreateShellItemArrayFromIDLists:uupp ILFree:vp
 """)
 desk = bind("user32", "PostMessageW:ipuzl AllowSetForegroundWindow:iu FindWindowW:pwp "
                       "GetWindowRect:ipp UnregisterClassW:iwp FindWindowExW:pppwp "
                       "SetPropW:ipwp GetPropW:ppw RegisterWindowMessageW:uw "
-                      "GetAsyncKeyState:ii")
+                      "GetAsyncKeyState:ii RegisterClipboardFormatW:uw")
 drag = bind("ole32", """
     OleInitialize:ip OleUninitialize:v RegisterDragDrop:ipp RevokeDragDrop:ip
     ReleaseStgMedium:vp OleSetClipboard:up OleFlushClipboard:u
@@ -237,6 +251,122 @@ def parcel(path):
     return data.value
 
 
+def parcels(paths):
+    """Several as one, from wherever they are."""
+    if len(paths) == 1:
+        return parcel(paths[0])
+    ids, many, data = (P * len(paths))(), P(), P()
+    try:
+        for i, path in enumerate(paths):
+            if shell.SHParseDisplayName(path, None, byref(ids, i * ctypes.sizeof(P)), None, None):
+                return None
+        if shell.SHCreateShellItemArrayFromIDLists(len(paths), ids, byref(many)):
+            return None
+        com(many.value, 3, "upppp")(None, byref(guid("{B8C0BD9F-ED24-455C-83E6-D5390C4FE8C4}")),
+                                    byref(guid("{0000010E-0000-0000-C000-000000000046}")),
+                                    byref(data))
+        return data.value
+    finally:
+        release(many.value)
+        for one in ids:
+            if one:
+                shell.ILFree(one)
+
+
+def put_in(folder, data, move):
+    """Hand what was dropped to a folder. Windows does the copying or moving, just as
+    if it had been dropped in that folder's window: with its progress, its questions
+    about names that are taken, and Ctrl + Z in Explorer. Returns what Windows wants told
+    to whoever gave it, which must be passed on as it is: told of a move too much, they
+    would delete what is still being copied. None if the folder would not have it."""
+    item, place, door, how = P(), P(), P(), 2 if move else 1
+    keys = 4 if move else 8                         # Shift, or Ctrl
+    try:
+        if (shell.SHCreateItemFromParsingName(
+                folder, None, byref(guid("{43826D1E-E718-42EE-BC55-A1E261C37BFE}")), byref(item))
+                or com(item.value, 3, "upppp")(
+                    None, byref(guid("{3981E224-F559-11D3-8E3A-00C04F6837D5}")),
+                    byref(guid("{000214E6-0000-0000-C000-000000000046}")), byref(place))
+                or com(place.value, 8, "uppp")(
+                    None, byref(guid("{00000122-0000-0000-C000-000000000046}")), byref(door))):
+            return None
+        effect = U(how)
+        com(door.value, 3, "upulp")(data, keys | 1, 0, byref(effect))
+        if not effect.value & how:
+            com(door.value, 5, "u")()
+            return None
+        effect = U(how)
+        if com(door.value, 6, "upulp")(data, keys, 0, byref(effect)):
+            return None
+        return effect.value & how
+    finally:
+        for obj in (door.value, place.value, item.value):
+            release(obj)
+
+
+def newest(folder):
+    """The files that came to a folder last, or changed in it: (path, when)."""
+    found = []
+    with os.scandir(folder) as listing:
+        for f in listing:
+            if (f.name.startswith(("~$", "."))
+                    or f.name.lower().endswith((".tmp", ".crdownload", ".part", ".ini"))):
+                continue                            # half a download, or a program's own
+            if f.is_file():
+                facts = f.stat()
+                if not facts.st_file_attributes & 0x6:              # hidden, or Windows' own
+                    found.append((max(facts.st_mtime, facts.st_ctime), f.path))
+    found.sort(reverse=True)
+    return [(path, when) for when, path in found[:NEWEST]]
+
+
+def ago(when):
+    """How long ago, in a word or two."""
+    now, then = time.localtime(), time.localtime(when)
+    past = time.time() - when
+    if past < 60:
+        return "now"
+    if past < 3600:
+        return "%d min" % (past // 60)
+    days = (time.mktime(now[:3] + (12, 0, 0, 0, 0, -1))
+            - time.mktime(then[:3] + (12, 0, 0, 0, 0, -1))) // 86000
+    if days < 1:
+        return "%d h" % (past // 3600)
+    if days < 2:
+        return "yesterday"
+    if days < 7:
+        return time.strftime("%a", then)
+    return "%d %s" % (then.tm_mday, time.strftime("%b" if then.tm_year == now.tm_year else "%b %Y", then))
+
+
+def arrived(place):
+    """Wait for what is being written to a folder, such as attachments from an email,
+    to be all there. Returns the files."""
+    before, end = None, time.time() + 60
+    while time.time() < end:
+        time.sleep(0.25)
+        now = {f.path: f.stat().st_size for f in os.scandir(place)}
+        if now and now == before:
+            return sorted(now)
+        before = now
+    return None
+
+
+def still_there(paths):
+    return [p for p in paths if os.path.exists(p)]
+
+
+def tidy(place, kept):
+    """Attachments that were on the shelf a day or more ago are not needed any more. Only
+    the widget itself ever writes here."""
+    import shutil
+    for one in os.scandir(place):
+        if (one.is_dir() and one.name.isdigit() and time.time() - one.stat().st_mtime > 86400
+                and not any(p.startswith(one.path + os.sep) for p in kept)):
+            shutil.rmtree(one.path, ignore_errors=True)
+    return True
+
+
 def downloads():
     """Where downloads go, which need not be the usual place."""
     name = P()
@@ -267,9 +397,11 @@ def shared(a, b):
 
 class Landing:
     """What Windows talks to when something is dragged over the widget: a COM object
-    made of seven plain functions. It only ever takes files and folders."""
+    made of seven plain functions. It takes files and folders, and what is about to
+    become a file, like an attachment that is still inside an email."""
 
     WANT = FORMATETC(15, None, 1, -1, 1)            # a list of files, in memory
+    LOOSE = FORMATETC(desk.RegisterClipboardFormatW("FileGroupDescriptorW"), None, 1, -1, 1)
     QUERY = ctypes.WINFUNCTYPE(ctypes.c_long, P, P, ctypes.POINTER(P))
     COUNT = ctypes.WINFUNCTYPE(U, P)
     ENTER = ctypes.WINFUNCTYPE(ctypes.c_long, P, P, U, ctypes.c_longlong, ctypes.POINTER(U))
@@ -277,9 +409,10 @@ class Landing:
     LEAVE = ctypes.WINFUNCTYPE(ctypes.c_long, P)
     KNOWN = ("{00000000-0000-0000-C000-000000000046}", "{00000122-0000-0000-C000-000000000046}")
 
-    def __init__(self, on_carry, on_drop):
-        self.on_carry, self.on_drop, self.takes = on_carry, on_drop, False
-        self.shut = False                           # while what is dragged is its own
+    def __init__(self, on_carry, on_over, on_drop):
+        self.on_carry, self.on_over, self.on_drop = on_carry, on_over, on_drop
+        self.takes = self.files = False             # anything it can use; real files
+        self.own = ()                               # what it is itself giving away just now
         self.known = {bytes(guid(k).raw) for k in self.KNOWN}
         self.calls = (self.QUERY(self.query), self.COUNT(lambda me: 1), self.COUNT(lambda me: 1),
                       self.ENTER(self.enter), self.OVER(self.over), self.LEAVE(self.leave),
@@ -294,14 +427,13 @@ class Landing:
         return 0 if known else -2147467262
 
     def enter(self, me, data, keys, at, effect):
-        self.takes = not self.shut and not com(data, 5, "up")(byref(self.WANT))
+        self.files = not com(data, 5, "up")(byref(self.WANT))
+        self.takes = self.files or not com(data, 5, "up")(byref(self.LOOSE))
         self.on_carry(self.takes)
         return self.over(me, keys, at, effect)
 
     def over(self, me, keys, at, effect):
-        # A link: nothing is copied or moved. Not every source offers one.
-        offer = effect[0]
-        effect[0] = 0 if not self.takes else 4 if offer & 4 else offer & 1
+        effect[0] = self.on_over(keys, effect[0]) if self.takes else 0
         return 0
 
     def leave(self, me):
@@ -309,8 +441,8 @@ class Landing:
         return 0
 
     def drop(self, me, data, keys, at, effect):
-        paths, got = [], STGMEDIUM()
-        if self.takes and not com(data, 3, "upp")(byref(self.WANT), byref(got)):
+        paths, got, offer = [], STGMEDIUM(), effect[0]
+        if self.files and not com(data, 3, "upp")(byref(self.WANT), byref(got)):
             for i in range(shell.DragQueryFileW(got.handle, 0xFFFFFFFF, None, 0)):
                 name = ctypes.create_unicode_buffer(
                     shell.DragQueryFileW(got.handle, i, None, 0) + 1)
@@ -319,7 +451,8 @@ class Landing:
             drag.ReleaseStgMedium(byref(got))
         self.over(me, keys, at, effect)
         self.on_carry(False)
-        self.on_drop(paths)
+        if effect[0]:
+            effect[0] = self.on_drop(paths, data, offer)
         return 0
 
 
@@ -336,6 +469,8 @@ class Folders(Ring):
         if "folders" not in cfg:
             first = downloads()
             self.folders = [{"path": first, "hue": 0}] if first else []
+        self.tray = [p for p in cfg.get("shelf", []) if isinstance(p, str)]
+        self.given = []                             # what the shelf last gave away
         self.pinned = bool(cfg.get("open", False))
         self.scale_f = clamp(cfg.get("scale", self.ring_size()), SCALE_MIN, SCALE_MAX)
         self.mode = "glass"
@@ -363,7 +498,10 @@ class Folders(Ring):
         self.slots = []                             # where each row is, counted in rows
         self.loft = Spring(0.0, 0.30, 0.60, 0.004)  # how high a loose row has risen
         self.sway = Spring(0.0, 0.26, 0.80, 0.1)    # and how far it leans aside
-        self.inks = [self.open, self.bar, self.lit, self.loft, self.sway]
+        self.shown = Spring(0.0, 0.26, 1.0, 0.004)  # how clearly the extra part is seen
+        self.glints = [Spring(0.0, 0.20, 1.0, 0.004) for _ in range(6)]
+        self.inks = [self.open, self.bar, self.lit, self.loft, self.sway,
+                     self.shown] + self.glints
         self.swept = self.rippled = -9.0
 
         self.glass, self.paper = Pane(), Wallpaper()
@@ -388,6 +526,14 @@ class Folders(Ring):
         self.stir = 0.0                             # 1 while the ripple is a held row's
         self.pane = (0.0, 0.0, 1.0, 1.0)            # where it is: middle, half its size
         self.reach = self.sent = None               # can it be copied; is it being so
+        # The extra part: a folder's newest files, or the shelf's, below the list or above.
+        self.peeking = self.next = self.asked = None    # whose; whose next; who was asked
+        self.next_at, self.was_y = 0.0, 0
+        self.slot = self.press_slot = None          # the one pointed at, or pressed
+        self.above, self.reserve = False, 0         # which side it opens on; room for it
+        self.listed, self.known = [], {}            # what it shows; what folders had last
+        self.target = None                          # where a dragged file would go
+        self.bundle, self.ready = (), None          # files pressed on; those that are there
         self.failed = None, 0.0                     # a path that would not open; until when
         self.news = []
         self.grip = self.press_at = (0, 0)
@@ -400,7 +546,7 @@ class Folders(Ring):
         self.kin = zlib.crc32(os.path.dirname(CFG).lower().encode()) or 1
         desk.SetPropW(self.hwnd, "GlassKin", self.kin)
         self.ping = desk.RegisterWindowMessageW("GlassWidgetMoved")
-        self.landing = Landing(self.carry, self.add)
+        self.landing = Landing(self.carry, self.hover_with, self.take)
         drag.RegisterDragDrop(self.hwnd, self.landing.address)
         self.place(cfg)
         self.opened = self.pinned
@@ -413,6 +559,15 @@ class Folders(Ring):
         self.step()
         user.ShowWindow(self.hwnd, 8)
         self.give_way()
+        self.start_up()
+
+    def start_up(self):
+        self.errand("tidy", tidy, self.store(), tuple(self.tray))
+
+    @staticmethod
+    def store():
+        """Where attachments wait while they are on the shelf."""
+        return os.path.join(os.path.dirname(CFG), "Shelf")
 
     # -- settings ------------------------------------------------------------
 
@@ -451,7 +606,8 @@ class Folders(Ring):
             with open(CFG + ".new", "w", encoding="utf-8") as f:
                 json.dump({"x": round(x / self.unit, 1), "y": round(y / self.unit, 1),
                            "scale": round(self.scale_f, 4), "open": self.pinned,
-                           "folders": self.folders}, f, ensure_ascii=False, indent=1)
+                           "folders": self.folders, "shelf": self.tray},
+                          f, ensure_ascii=False, indent=1)
             os.replace(CFG + ".new", CFG)
         except OSError:
             pass
@@ -516,20 +672,22 @@ class Folders(Ring):
             for name in ("Segoe UI Variable Text", "Segoe UI"):
                 if not text.CreateFontFamilyFromName(name, None, byref(family)):
                     break
-            font = P()
-            text.CreateFont(family, 13.5 * u, 0, 2, byref(font))
+            for size in (13.5, 12.5, 11.0):
+                font = P()
+                text.CreateFont(family, size * u, 0, 2, byref(font))
+                self.fonts.append(font)
             text.DeleteFontFamily(family)
-            self.fonts = [font]
         self.names = self.labels()
         room = max([self.length(n) for n in self.names + [self.adding()]])
         self.tall, self.edge, self.head = round(35 * u), round(10 * u), round(16 * u)
-        self.HX = math.ceil(clamp(room + 78 * u, 150 * u, 306 * u) / 2)
+        self.HX = math.ceil(clamp(room + 78 * u, 225 * u, 306 * u) / 2)
         self.HY = math.ceil((self.tall * self.rows() + self.head + self.edge) / 2)
+        self.reserve = self.extra(NEWEST)
         self.line_up()
 
-    def length(self, words):
+    def length(self, words, font=0):
         box = (F * 4)()
-        text.MeasureString(self.path_g(), words, -1, self.fonts[0], (F * 4)(0, 0, 4000, 200),
+        text.MeasureString(self.path_g(), words, -1, self.fonts[font], (F * 4)(0, 0, 4000, 200),
                            self.line, box, None, None)
         return box[2]
 
@@ -557,17 +715,113 @@ class Folders(Ring):
         return "Add" if self.folders else "Add folders or files"
 
     def rows(self):
-        return len(self.folders) + (len(self.folders) < MOST)
+        """The list, the shelf, and Add while there is room for more."""
+        return len(self.folders) + 1 + (len(self.folders) < MOST)
+
+    def kind(self, row):
+        """What a row is: "folder", "file", "shelf", "add", or None."""
+        n = len(self.folders)
+        if row is None or not 0 <= row < self.rows():
+            return None
+        if row < n:
+            return "file" if self.folders[row].get("file") else "folder"
+        return "shelf" if row == n else "add"
+
+    # -- the extra part ------------------------------------------------------
+
+    def extra(self, n):
+        """How much taller the glass gets to show n files."""
+        return round((24 + 28 * max(1, n) + 6) * self.u)
+
+    def taller(self):
+        """How much it is taller now, or on its way to be."""
+        return self.extra(len(self.listed)) if self.peeking else 0
 
     def shape(self):
         """What the glass is, or is on its way to be: middle, half width and height."""
-        if self.opened:
-            return (*self.spot, self.HX, self.HY)
-        return (*self.home, self.r0, self.r0)
+        if not self.opened:
+            return (*self.home, self.r0, self.r0)
+        (x, y), more = self.spot, self.taller()
+        return x, y + (-more if self.above else more) / 2, self.HX, self.HY + more / 2
 
     def widest(self):
-        """The largest it gets from here, for its window to have room for."""
-        return (*self.spot, self.HX, self.HY)
+        """The largest it gets from here, for its window to have room for. The list itself
+        never moves for the extra part, which opens on the side where there is room."""
+        x, y = self.spot
+        top, bottom = self.work_area(x, y)[1::2]
+        if not self.peeking:
+            self.above = (bottom - (y + self.HY) < self.reserve + 4 * self.dpr
+                          and y - self.HY - top > bottom - (y + self.HY))
+        return (x, y + (-self.reserve if self.above else self.reserve) / 2, self.HX,
+                self.HY + self.reserve / 2)
+
+    def lead(self):
+        """How far down the list is in the glass, with the extra part opening above."""
+        return max(0.0, 2 * (self.hy.x - self.HY)) if self.above else 0.0
+
+    def slots_of(self, whose):
+        """Where each file is, on the screen: (path, box) pairs."""
+        u, (x, y) = self.u, self.spot
+        top = y - self.HY - self.extra(len(self.listed)) + 8 * u if self.above else y + self.HY - 4 * u
+        return [(path, (x - self.HX + 9 * u, top + (22 + 28 * i) * u, x + self.HX - 9 * u,
+                        top + (22 + 28 * (i + 1)) * u)) for i, (path, _) in enumerate(self.listed)]
+
+    def slot_at(self, x, y):
+        if self.peeking is None or not self.opened:
+            return None
+        return next((i for i, (_, (a, b, c, d)) in enumerate(self.slots_of(self.peeking))
+                     if a <= x < c and b <= y < d), None)
+
+    def subject(self, row):
+        """What a row has to show when it is pointed at, or None."""
+        kind = self.kind(row)
+        return self.folders[row] if kind == "folder" else SHELF if kind == "shelf" and self.tray else None
+
+    def consider(self, row, slot):
+        """The pointer is here: what should be showing in a moment?"""
+        if slot != self.slot:
+            self.slot, self.dirty = slot, True
+            for i, s in enumerate(self.glints):
+                s.to = float(i == slot)
+        y = cursor()[1]
+        nearer, self.was_y = (y - self.was_y) * (-1 if self.above else 1) > 0, y
+        want = self.peeking
+        if slot is None and row is not None and row >= 0 and not self.lifted:
+            want = self.subject(row)
+        if want is self.peeking:
+            self.next_at = 0.0
+        elif want is not self.next or not self.next_at or nearer and self.peeking is not None:
+            # On its way to what is showing, a pointer may cross other rows.
+            self.next = want
+            self.next_at = time.perf_counter() + (PEEK_S if self.peeking is None else NEXT_S)
+            self.look_into(want)
+
+    def look_into(self, whose):
+        """Ask a folder early what it has, to have it when it is wanted."""
+        if whose is not None and whose is not SHELF:
+            self.errand("newest", newest, whose["path"])
+
+    def peek_at(self, whose):
+        """Show what a folder or the shelf has, or nothing any more."""
+        self.next, self.next_at, self.slot, self.asked = None, 0.0, None, None
+        if whose is not None and not self.opened:
+            whose = None
+        if whose is None and self.peeking is None:
+            return
+        if whose is SHELF:
+            self.listed = [(p, None) for p in reversed(self.tray[-NEWEST:])]
+            whose = SHELF if self.tray else None
+        elif whose is not None:
+            if whose["path"] not in self.known:
+                self.asked = whose                  # hear() goes on when it answers
+                return
+            self.listed = self.known[whose["path"]] or []
+        if whose is not self.peeking:
+            self.shown.jump(0.0)
+        self.peeking, self.dirty = whose, True
+        for s in self.glints:
+            s.to = 0.0
+        self.aim()
 
     def beside_home(self):
         """Where the list goes: over the disc, growing towards the open screen, but
@@ -783,6 +1037,7 @@ class Folders(Ring):
         self.open_at = self.shut_at = 0.0
         if not self.opened or self.pinned:
             return
+        self.peek_at(None)
         self.opened = False
         for s in (self.px, self.hx, self.py, self.hy):
             s.tune(0.32, 0.84)
@@ -798,6 +1053,8 @@ class Folders(Ring):
         """Close in a while, unless something keeps it open."""
         if self.opened and not self.pinned:
             self.shut_at = time.perf_counter() + long
+        elif self.pinned and self.peeking is not None:
+            self.next, self.next_at = None, time.perf_counter() + long     # that part does
 
     # -- backdrop ------------------------------------------------------------
 
@@ -885,6 +1142,13 @@ class Folders(Ring):
             self.lift()
         if self.lifted:
             self.guide()
+        if self.next_at and now >= self.next_at:
+            self.peek_at(self.next)
+        if self.peeking is not None and self.pressed and self.moved:
+            self.peek_at(None)
+        # What it shows comes up once the glass has made room for it.
+        room = clamp(2 * (self.hy.x - self.HY) / max(1, self.taller()))
+        self.shown.to = float(self.peeking is not None and room > 0.80)
         busy = self.hover and not self.wary or self.pressed or self.carried or self.held
         if self.shut_at and now >= self.shut_at and not busy:
             self.furl()
@@ -930,7 +1194,7 @@ class Folders(Ring):
         if new and not self.look_gap:
             return 0.0
         times = [t for t in (self.look_due, self.open_at, self.hold_at, self.save_at,
-                             self.failed[1], self.back_at,
+                             self.failed[1], self.back_at, self.next_at,
                              0.0 if busy else self.shut_at) if t]
         return max(0.002, min(times + [now + 1.0]) - time.perf_counter())
 
@@ -1108,9 +1372,14 @@ class Folders(Ring):
         gp.SetPenWidth(self.pen, width)
         gp.DrawPath(g, self.pen, self.path)
 
-    def write(self, g, words, x, y, w, h, colour, alpha=1.0):
+    def write(self, g, words, x, y, w, h, colour, alpha=1.0, font=0, side=0):
+        """`side` is 0 for the left, 1 for the middle, 2 for the right."""
         gp.SetSolidFillColor(self.brush, argb(colour, alpha))
-        text.DrawString(g, words, -1, self.fonts[0], (F * 4)(x, y, w, h), self.line, self.brush)
+        if side:
+            text.SetStringFormatAlign(self.line, side)
+        text.DrawString(g, words, -1, self.fonts[font], (F * 4)(x, y, w, h), self.line, self.brush)
+        if side:
+            text.SetStringFormatAlign(self.line, 0)
 
     def draw_content(self, g, now, t):
         o, ink = clamp(self.open.x), mix(*INK, t)
@@ -1122,9 +1391,10 @@ class Folders(Ring):
         # The names ride along with the top left corner while the glass flows, and
         # fade out before an edge can reach them.
         u, tall, low = self.u, self.tall, self.hy.x
-        left, top, width = -self.hx.x, self.head - low, 2 * self.HX
+        lead = self.lead()
+        left, top, width = -self.hx.x, self.head - low + lead, 2 * self.HX
         fits = smooth((self.hx.x / self.HX - 0.62) / 0.33)
-        self.box(-15 * u, 6.2 * u - low, 30 * u, 3.6 * u, 1.8 * u)      # the handle
+        self.box(-15 * u, 6.2 * u - low + lead, 30 * u, 3.6 * u, 1.8 * u)       # the handle
         self.fill(g, ink, 0.24 * fits * smooth((o - 0.3) / 0.5))
         if self.lit.x > 0.004:
             pad = 7 * u
@@ -1134,13 +1404,15 @@ class Folders(Ring):
         above = None
         for i in range(self.rows()):
             show = fits * smooth((o - 0.22 - 0.5 * i / (i + 9)) / 0.46)
-            last = i == len(self.folders)
+            last = i >= len(self.folders)
             y = top + (i if last else self.slots[i].x) * tall
             show *= smooth((low - y - 0.72 * tall) / (0.28 * tall + self.edge * 0.9))
             if show <= 0.004:
                 continue
             y -= (1 - show) * 5 * u
-            if last:
+            if i == len(self.folders):
+                self.draw_shelf(g, left, y, width, ink, show)
+            elif last:
                 self.draw_plus(g, ink, left + 26.5 * u, y + tall / 2,
                                (0.95 if self.carried else 0.60) * show)
                 self.write(g, self.adding(), left + 41 * u, y, width - 52 * u, tall, ink,
@@ -1149,7 +1421,10 @@ class Folders(Ring):
                 above = i, y, show                  # over the others, so after them
             else:
                 near = clamp(1 - 1.6 * abs(self.bar.x - self.slots[i].x)) * self.lit.x
+                near *= not self.carried            # nothing to grip with a hand full
                 self.draw_row(g, i, left, y, width, ink, t, show, 0.50 * near)
+        if self.peeking is not None and self.shown.x > 0.004:
+            self.draw_newest(g, ink, t, clamp(self.shown.x))
         if above:
             i, y, show = above
             up, x = self.loft.x, left + self.HX + self.sway.x
@@ -1175,14 +1450,71 @@ class Folders(Ring):
             self.draw_page(g, hue, left + 20 * u, mid - 8 * u, show)
         else:
             self.draw_folder(g, hue, left + 18 * u, mid - 7 * u, 17 * u, 14 * u, show)
-        gone = self.failed[0] == f["path"]
-        self.write(g, "Can\u2019t find it" if gone else self.names[i], left + 41 * u, y,
+        gone, name = self.failed[0] == f["path"], self.names[i]
+        if self.carried and self.target and self.target[0] is f:
+            name = ("Move to " if self.target[1] else "Copy to ") + name
+        self.write(g, "Can\u2019t find it" if gone else name, left + 41 * u, y,
                    width - 72 * u, tall, mix(*RED, t) if gone else ink, show)
         if grip > 0.004:
             x = left + width - 27 * u
             for dy in (-3.4 * u, 0, 3.4 * u):
                 self.box(x, mid + dy - 0.75 * u, 10.5 * u, 1.5 * u, 0.75 * u)
                 self.fill(g, ink, grip * show)
+
+    def draw_shelf(self, g, left, y, width, ink, show):
+        """A tray with papers on it, and how many."""
+        u, mid, n = self.u, y + self.tall / 2, len(self.tray)
+        over = self.carried and self.target and self.target[0] is SHELF
+        show *= 0.45 if self.sent is SHELF else 1.0 if n or over else 0.66
+        for x, dy, w, h, a in ((18, 1.0, 17, 6.4, 1.0), (20.5, -2.9, 12, 1.7, 0.62),
+                               (22.5, -6.2, 8, 1.7, 0.40)):
+            self.box(left + x * u, mid + dy * u, w * u, h * u, 0.4 * h * u)
+            self.fill(g, ink, a * show)
+        self.write(g, "Put on the shelf" if over else "Shelf", left + 41 * u, y, width - 72 * u,
+                   self.tall, ink, show)
+        if n and not over:
+            w = (17 if n < 10 else 23) * u
+            self.box(left + width - 17 * u - w, mid - 8.5 * u, w, 17 * u, 8.5 * u)
+            self.fill(g, ink, 0.18 * show)
+            self.write(g, str(n), left + width - 17 * u - w, mid - 9 * u, w, 18 * u, ink, show, 2, 1)
+
+    def draw_newest(self, g, ink, t, show):
+        """The extra part: a line that says what it is, and the files."""
+        u, files = self.u, self.slots_of(self.peeking)
+        more = self.extra(len(files))
+        x = self.spot[0] - self.HX - self.px.x
+        y = self.spot[1] - self.py.x + (8 * u - self.HY - more if self.above else self.HY - 4 * u)
+        if self.peeking is SHELF:
+            n = len(self.tray)
+            head = "On the shelf" if n <= NEWEST else "On the shelf, the last %d of %d" % (NEWEST, n)
+        else:
+            where = next((name for name, f in zip(self.names, self.folders) if f is self.peeking), "")
+            head = ("Newest in " if files else "No files in ") + where
+            if self.known.get(self.peeking["path"]) is None:
+                head = "Can\u2019t look into " + where
+        if self.slot is not None and self.slot < len(files):
+            head = os.path.basename(files[self.slot][0])        # in full, if it was cut short
+        self.write(g, head, x + 17 * u, y, 2 * self.HX - 34 * u, 21 * u, ink, 0.55 * show, 2)
+        for i, ((path, (a, b, c, d)), (_, when)) in enumerate(zip(files, self.listed)):
+            a, b, c, d = a - self.px.x, b - self.py.x, c - self.px.x, d - self.py.x
+            lit = self.glints[i].x
+            if lit > 0.004:
+                self.box(a, b + 0.5 * u, c - a, d - b - u, 8 * u)
+                self.fill(g, ink, lerp(0.13, 0.10, t) * lit * show)
+            name = os.path.basename(path)
+            hue = mix(*KINDS.get(name.rpartition(".")[2].lower(), INK), t)
+            mid = (b + d) / 2
+            self.box(a + 11 * u, mid - 6.5 * u, 10.5 * u, 13 * u, 2.2 * u)
+            self.fill(g, hue, 0.45 * show)
+            for k, long in enumerate((5.5, 5.5, 3.5)):
+                self.box(a + 13.5 * u, mid + (-3.2 + 2.8 * k) * u, long * u, 1.2 * u, 0.6 * u)
+                self.fill(g, hue, show)
+            side = ago(when) if when else os.path.basename(os.path.dirname(path))
+            if not when and path.startswith(self.store()):
+                side = "from an email"
+            room = min(78 * u, self.length(side, 2) + 4 * u)
+            self.write(g, name, a + 27 * u, b, c - a - 32 * u - room, d - b, ink, 0.94 * show, 1)
+            self.write(g, side, c - room - 5 * u, b, room, d - b, ink, 0.50 * show, 2, 2)
 
     def draw_mark(self, g, ink, alpha, grown):
         """The folder on the closed disc, in the ring's own line style."""
@@ -1276,7 +1608,7 @@ class Folders(Ring):
         """Held long enough: the ripple is running, and now the row comes loose."""
         i, self.hold_at = self.press_row, 0.0
         self.raised, self.lifted, self.gap, self.reach = self.folders[i], True, i, None
-        self.held_by = (self.press_at[1] - self.py.to + self.HY - self.head) / self.tall - i
+        self.held_by = (self.press_at[1] - self.spot[1] + self.HY - self.head) / self.tall - i
         self.slots[i].tune(0.07, 1.0)               # it keeps to the finger
         self.loft.to, self.glow.to = 1.0, 0.35
         self.loft.v += 3.0
@@ -1288,7 +1620,7 @@ class Folders(Ring):
         """The loose row follows the pointer; the others make room where it is."""
         x, y = cursor()
         last = len(self.folders) - 1
-        at = (y - self.py.to + self.HY - self.head) / self.tall - self.held_by
+        at = (y - self.spot[1] + self.HY - self.head) / self.tall - self.held_by
         at = clamp(at, -0.3, last + 0.3)
         self.slots[self.where()].to = at
         self.sway.to = clamp((x - self.press_at[0]) * 0.2, -9 * self.u, 9 * self.u)
@@ -1314,19 +1646,45 @@ class Folders(Ring):
         user.ReleaseCapture()
         self.put_down(keep=False)
         self.pop.to = 1.0
-        data = parcel(entry["path"]) if self.reach else None
-        if not data:
-            self.fail(entry["path"])
+        self.send([entry["path"]] if self.reach else [], entry)
+
+    def send_files(self):
+        """The shelf, or one of the files that are showing, is dragged away."""
+        if self.ready is None:
+            return                                  # not known yet whether they are there
+        paths, asked, self.bundle = self.ready, self.bundle, ()
+        whole = asked == tuple(self.tray) and self.press_slot is None
+        self.pressed = False
+        user.ReleaseCapture()
+        self.pop.to, self.glow.to = 1.0, 0.0
+        gone = self.send(paths, SHELF if whole else None)
+        if gone and whole:
+            # Emptied, so that yesterday's files never go out with tomorrow's.
+            self.given, self.tray = self.tray, [p for p in self.tray if p not in asked]
+        elif gone and self.peeking is SHELF:
+            self.tray = [p for p in self.tray if p not in paths]
+        else:
             return
-        self.sent, self.landing.shut, self.hover = entry, True, False
+        self.save_at = time.perf_counter() + 0.6
+        self.peek_at(SHELF if self.peeking is SHELF else None)
+
+    def send(self, paths, who):
+        """Let Windows carry them, as from a folder's window, to be copied wherever they
+        are dropped. Returns whether they were."""
+        data = parcels(paths) if paths else None
+        if not data:
+            self.fail(who["path"] if who and "path" in who else "")
+            return False
+        effect, self.sent, self.landing.own, self.hover = U(), who, tuple(paths), False
         self.linger()                               # out of the way of what is below it
         try:
             user.SetTimer(self.hwnd, 1, 16, None)   # Windows runs its own loop meanwhile
-            shell.SHDoDragDrop(self.hwnd, data, None, 1, byref(U()))
+            end = shell.SHDoDragDrop(self.hwnd, data, None, 1, byref(effect))
         finally:
             user.KillTimer(self.hwnd, 1)
             release(data)
-            self.sent, self.landing.shut, self.dirty = None, False, True
+            self.sent, self.landing.own, self.dirty = None, (), True
+        return end == 0x40100 and bool(effect.value)
 
     def copy(self, path):
         """Onto the clipboard, to be pasted in a folder or an email."""
@@ -1340,14 +1698,94 @@ class Folders(Ring):
     def carry(self, on):
         """Something is being dragged over the widget, or no longer is."""
         self.carried, self.dirty = on, True
-        self.glow.to = 1.0 if on else 0.0
+        self.glow.to = 0.35 if on else 0.0
         self.trail = (0.0, 0.0)
         if on:
+            self.target = None
             self.unfurl()
-            self.point(len(self.folders) if len(self.folders) < MOST else None)
         else:
             self.point(None)
             self.linger()
+
+    def hover_with(self, keys, offer):
+        """Something is being dragged across the list. Lights where it would go, and
+        returns what would happen to it: 1 a copy, 2 a move, 4 only a mention of it."""
+        x, y = cursor()
+        # A list that is still opening must not catch what was meant for the disc.
+        ready = time.perf_counter() - self.unfurled > 0.35
+        row = self.row_at(x, y) if ready else None
+        kind, own, was = self.kind(row), self.landing.own, self.target
+        mention = 4 if offer & 4 else offer & 1
+        self.target, effect, self.next_at = None, 0, 0.0
+        if kind == "folder":
+            folder = self.folders[row]
+            home = folder["path"].rstrip("\\/").lower()
+            if not any(home in (p.lower(), os.path.dirname(p).lower()) for p in own):
+                move = bool(keys & 4 and self.landing.files and (offer & 2 or own))
+                self.target, effect = (folder, move), offer & 2 if move and not own else offer & 1
+        elif kind == "shelf":
+            if self.sent is not SHELF:
+                self.target, effect = (SHELF, False), mention if self.landing.files else offer & 1
+        elif self.landing.files and len(self.folders) < MOST and not own:
+            row, effect = len(self.folders) + 1, mention
+        if not effect:
+            self.target = row = None
+        if self.target != was:
+            self.dirty = True
+        self.point(row)
+        return effect
+
+    def take(self, paths, data, offer):
+        """It was dropped: into a folder, on the shelf, or on the list."""
+        target, self.target = self.target, None
+        if target is None:
+            self.add(paths)
+            return 4 if offer & 4 else offer & 1
+        whose, move = target
+        self.linger(2.6)
+        if whose is SHELF:
+            if paths:
+                self.shelve(paths)
+            else:
+                self.gather(data)
+            return 1 if not self.landing.files else 4 if offer & 4 else offer & 1
+        home = whose["path"].rstrip("\\/").lower()
+        if paths and all(os.path.dirname(p).lower() == home for p in paths):
+            self.sx.v += 1.2                        # it is in there already
+            return 0
+        done = put_in(whose["path"], data, move)
+        if done is None:
+            self.fail(whose["path"])
+            return 0
+        self.pop.v += 0.9
+        self.known.pop(whose["path"], None)
+        self.errand("later", self.later, whose["path"])     # and there it is, on top
+        return 1 if self.landing.own else done
+
+    @staticmethod
+    def later(path):
+        time.sleep(0.8)
+        return newest(path)
+
+    def shelve(self, paths):
+        """Onto the shelf: only their names, the files stay where they are."""
+        have = {p.lower() for p in self.tray}
+        fresh = [p for p in paths if p.lower() not in have]
+        self.tray = (self.tray + fresh)[-99:]
+        if fresh:
+            self.pop.v += 0.9
+            self.save_at = time.perf_counter() + 0.6
+        self.peek_at(SHELF)
+
+    def gather(self, data):
+        """Attachments are not files yet: let Windows make them, in a place of ours."""
+        place = os.path.join(self.store(), str(time.time_ns()))
+        try:
+            os.makedirs(place)
+        except OSError:
+            return
+        if put_in(place, data, False) is not None:
+            self.errand("arrived", arrived, place)
 
     def errand(self, what, work, *args):
         """Something that may take its time, off the thread that draws."""
@@ -1369,10 +1807,33 @@ class Folders(Ring):
         elif what == "reach":
             if self.raised and self.raised["path"] == args[0]:
                 self.reach = bool(out)
+        elif what == "ready":
+            if args[0] == self.bundle:
+                self.ready = out or []
+        elif what in ("newest", "later"):
+            self.learn(args[0], out, what == "later")
+        elif what == "arrived":
+            if out:
+                self.shelve(out)
+        elif what == "tidy":
+            pass
         elif not out:
             self.fail(args[0])
         elif what == "copy":
             self.copy(args[0])
+
+    def learn(self, path, files, show):
+        """A folder said what is new in it."""
+        changed = self.known.get(path, 0) != files
+        self.known[path] = files
+        if self.asked is not None and self.asked["path"] == path:
+            whose = self.asked
+            if self.subject(self.row) is whose:
+                self.peek_at(whose)
+        elif self.peeking not in (None, SHELF) and self.peeking["path"] == path and changed:
+            self.peek_at(self.peeking)
+        elif show and self.opened and self.peeking is None:
+            self.peek_at(next((f for f in self.folders if f["path"] == path), None))
 
     def fail(self, path):
         """Say on its row that something is not where it was."""
@@ -1383,6 +1844,9 @@ class Folders(Ring):
 
     def choose(self, i):
         """A row was clicked."""
+        if self.kind(i) == "shelf":
+            self.peek_at(SHELF)                     # no need to wait for it
+            return
         if i < len(self.folders):
             self.errand("open", launch, self.folders[i]["path"])
         elif not self.picking:
@@ -1411,7 +1875,7 @@ class Folders(Ring):
     def row_at(self, x, y):
         if not self.opened or not self.inside(x, y):
             return None
-        i = math.floor((y - self.py.to + self.HY - self.head) / self.tall)
+        i = math.floor((y - self.spot[1] + self.HY - self.head) / self.tall)
         return i if 0 <= i < self.rows() else None
 
     def point(self, row):
@@ -1433,20 +1897,25 @@ class Folders(Ring):
                                                        self.hwnd, 0)))
         if self.pressed:
             if self.lifted:
-                gap = 10 * self.dpr
-                if (abs(x - self.px.to) > self.HX + gap or abs(y - self.py.to) > self.HY + gap):
+                (mx, my, w, h), gap = self.shape(), 10 * self.dpr
+                if abs(x - mx) > w + gap or abs(y - my) > h + gap:
                     self.send_out()
+            elif self.bundle:
+                if abs(x - self.press_at[0]) + abs(y - self.press_at[1]) > 5 * self.dpr:
+                    self.send_files()
             elif not self.moved and (abs(x - self.press_at[0]) + abs(y - self.press_at[1])
                                      > 5 * self.dpr):
                 if self.hold_at:
                     self.lift()                     # dragged: no need to hold it as well
-                else:
+                elif self.press_slot is None:       # slid off a preview: a change of mind
                     self.moved = True
                     self.point(None)
             return
         if self.opened:
             self.shut_at = 0.0 if not self.wary else self.shut_at
             self.point(self.row_at(x, y))
+            if not self.wary:
+                self.consider(self.row_at(x, y), self.slot_at(x, y))
         elif not self.wary and not self.open_at and self.inside(x, y):
             self.look_round()
             self.open_at = time.perf_counter() + OPEN_S
@@ -1454,7 +1923,7 @@ class Folders(Ring):
 
     def left(self):
         self.hover = self.wary = False
-        self.open_at = 0.0
+        self.open_at = self.next_at = 0.0
         if not self.pressed:
             self.pop.to = 1.0
             self.point(None)
@@ -1468,7 +1937,10 @@ class Folders(Ring):
             self.settle_down()
         self.pressed, self.moved, self.open_at = True, False, 0.0
         self.press_at, self.press_row, now = (x, y), self.row_at(x, y), time.perf_counter()
-        self.stir = 0.0
+        self.stir, self.press_slot = 0.0, self.slot_at(x, y)
+        self.bundle, self.ready = self.held_files(), None
+        if self.bundle:
+            self.errand("ready", still_there, self.bundle)
         if now - self.unfurled < 0.25:
             self.press_row = None                   # just opening: it is still the disc
         elif self.press_row is not None and self.press_row < len(self.folders):
@@ -1484,7 +1956,7 @@ class Folders(Ring):
     def let_go(self, click):
         if not self.pressed:
             return
-        self.pressed, self.hold_at = False, 0.0
+        self.pressed, self.hold_at, self.bundle = False, 0.0, ()
         user.ReleaseCapture()
         self.sx.to = self.sy.to = self.glow.to = 0.0
         self.pop.to = 1.0
@@ -1499,9 +1971,24 @@ class Folders(Ring):
             self.wary = False
             self.unfurl()
         elif click:
-            i = self.row_at(*cursor())
-            if i is not None and i == self.press_row:
+            i, slot = self.row_at(*cursor()), self.slot_at(*cursor())
+            if slot is not None and slot == self.press_slot:
+                self.pick_out(slot)
+            elif i is not None and i == self.press_row:
                 self.choose(i)
+
+    def held_files(self):
+        """What a drag from here would take along: one file that is showing, or all that
+        is on the shelf."""
+        if self.press_slot is not None and self.press_slot < len(self.listed):
+            return (self.listed[self.press_slot][0],)
+        return tuple(self.tray) if self.kind(self.press_row) == "shelf" else ()
+
+    def pick_out(self, slot):
+        """One of the files that are showing was clicked."""
+        self.errand("open", launch, self.listed[slot][0])
+        self.wary, self.hover = not self.pinned, False
+        self.linger(0.16)
 
     def drop_here(self):
         """Let go after a drag: stay put, as long as that is on the screen."""
@@ -1568,7 +2055,9 @@ class Folders(Ring):
                 self.left()
 
     def menu(self):
-        i, n = self.row_at(*cursor()), len(self.folders)
+        i, n, slot = self.row_at(*cursor()), len(self.folders), self.slot_at(*cursor())
+        path = self.listed[slot][0] if slot is not None else None
+        on_shelf = self.peeking is SHELF
         lines = [(5, 8 if self.pinned else 0, "Keep the list open"), None]
         lines += [(10 + k, 8 if abs(self.scale_f - val) < 0.01 else 0, label)
                   for k, (label, val) in enumerate(SIZES)]
@@ -1577,8 +2066,30 @@ class Folders(Ring):
             lines = [(1, 0, "Open"), (6, 0, "Copy"), None, (2, 0 if i else 1, "Move up"),
                      (3, 0 if i < n - 1 else 1, "Move down"),
                      (4, 0, "Remove from this list"), None] + lines
+        elif self.kind(i) == "shelf":
+            back = [p for p in self.given if p not in self.tray]
+            lines = [(7, 0 if self.tray else 1, "Empty the shelf"),
+                     (8, 0 if back else 1, "Put back the last %d" % len(back) if back
+                      else "Put back the last ones"), None] + lines
+        elif path:
+            lines = [(1, 0, "Open"), (6, 0, "Copy")] + (
+                [(9, 0, "Take off the shelf")] if on_shelf else []) + [None] + lines
         chosen = self.ask(lines)
-        if chosen == 1:
+        if path and chosen == 1:
+            self.errand("open", launch, path)
+        elif path and chosen == 6:
+            self.errand("copy", os.path.exists, path)
+        elif chosen in (7, 8, 9):
+            if chosen == 7:
+                self.given, self.tray = self.tray, []
+            elif chosen == 8:
+                self.tray += back
+            else:
+                self.tray = [p for p in self.tray if p != path]
+            self.save_at = time.perf_counter() + 0.6
+            self.peek_at(SHELF if self.tray else None)
+            self.dirty = True
+        elif chosen == 1:
             self.choose(i)
         elif chosen in (2, 3):
             self.move(i, 1 if chosen == 3 else -1)

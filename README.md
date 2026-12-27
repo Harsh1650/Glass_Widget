@@ -53,6 +53,9 @@ pythonw apps.py
 
 - **Add** something by dropping it on the glass, or click **Add**. It holds 12 folders and files.
 - **Click** a name to open it. A folder that is already open comes to the front.
+- **Point** at a folder for a moment to see its five newest files. Click one to open it, or drag it to where you need it.
+- **Drop a file on a folder's name** to copy it into that folder. Hold Shift to move it instead.
+- **The shelf** collects files from different places, attachments in emails too. Drag the shelf's row off the glass and all of them go together; then it is empty again. Right-click it to put the last ones back.
 - **Hold** the grip to the right of a name, and drag it up or down to rearrange the list.
 - **Drag** a name off the glass to copy that folder or file to where you drop it. The original stays.
 - **Right-click** a name to copy, move or remove it.
@@ -61,13 +64,13 @@ pythonw apps.py
 
 - **Click** an app to start it, or to bring it to the front. If it is already in front, a click goes to its next window, or minimises its only one.
 - A dot under an icon means the app is open. A longer mark means it is in front.
-- **Point** for a moment at an app with several windows to see them as small live previews. Click one to bring it up.
+- **Point** for a moment at an app with several windows to see them as small live previews. Click one to bring it up, or its X to close it.
 - **Drop a file** on an app to open it with that app. Drop it anywhere else on the dock to keep it there.
 - **Hold a file** over an app instead, and its window comes forward so that you can drop the file there, for example into an email you are writing. If the app has several windows, hold the file over the preview of the one you want.
 - **+** lets you choose from all installed apps.
 - **Hold** an app to move it. **Right-click** it for its windows, or to keep, close or remove it.
 
-Apps that are open but not kept in the dock get a square for as long as they are open.
+Apps that are open but not kept in the dock get a square for as long as they are open. The top line shows the time and date.
 
 ### All three
 
