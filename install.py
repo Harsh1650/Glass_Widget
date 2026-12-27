@@ -24,6 +24,8 @@ SETTINGS = os.path.join(os.environ.get("APPDATA", ""), "FluentStatusRing")
 WIDGETS = (("status_ring.py", "Glass Ring", "ring.ico", "FluentStatusRing"),
            ("folders.py", "Glass Folders", "folders.ico", "FluentFolders"),
            ("apps.py", "Glass Apps", "apps.ico", "FluentApps"))
+PARTS = ("__init__", "motion", "windows", "chip", "widget", "ring", "folders", "apps", "pick")
+FILES = [f for f, *_ in WIDGETS] + [os.path.join("glass", p + ".py") for p in PARTS]
 
 
 def stop(message):
@@ -40,7 +42,7 @@ def check():
     program = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     if not os.path.exists(program):
         stop("pythonw.exe is missing next to %s. Please reinstall Python." % sys.executable)
-    missing = [f for f, *_ in WIDGETS if not os.path.exists(os.path.join(HERE, f))]
+    missing = [f for f in FILES if not os.path.exists(os.path.join(HERE, f))]
     if missing:
         stop("%s is missing. Unzip the whole download first." % ", ".join(missing))
     return program
@@ -67,7 +69,7 @@ def close_running():
 def shortcut(path, program, script, icon):
     """Written with the same small tools that the widgets use."""
     from ctypes import byref
-    from status_ring import P, com, guid, ole, release
+    from glass.windows import P, com, guid, ole, release
     os.makedirs(os.path.dirname(path), exist_ok=True)
     link, file = P(), P()
     ole.CoInitializeEx(None, 2)
@@ -90,10 +92,10 @@ def shortcut(path, program, script, icon):
 
 def install(program, autostart):
     close_running()
-    os.makedirs(os.path.join(HOME, "icons"), exist_ok=True)
-    for file, _, icon, _ in WIDGETS:
+    for folder in ("glass", "icons"):
+        os.makedirs(os.path.join(HOME, folder), exist_ok=True)
+    for file in FILES + [os.path.join("icons", icon) for _, _, icon, _ in WIDGETS]:
         shutil.copy2(os.path.join(HERE, file), os.path.join(HOME, file))
-        shutil.copy2(os.path.join(HERE, "icons", icon), os.path.join(HOME, "icons", icon))
     for file, name, icon, _ in WIDGETS:
         what = program, os.path.join(HOME, file), os.path.join(HOME, "icons", icon)
         shortcut(os.path.join(START_MENU, name + ".lnk"), *what)
@@ -104,7 +106,7 @@ def install(program, autostart):
             os.remove(at_start)
     for file, *_ in WIDGETS:
         subprocess.Popen([program, os.path.join(HOME, file)], cwd=HOME, close_fds=True)
-        time.sleep(1.2)                             # each settles beside the one before
+        time.sleep(1.5)                             # each settles beside the one before
     print("\n  Installed and running. Look for three glass discs on your screen.")
     print("  They are in the Start menu under Glass Widget%s." %
           (", and start with Windows" if autostart else ""))

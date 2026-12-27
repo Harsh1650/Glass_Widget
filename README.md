@@ -12,7 +12,7 @@ Three small widgets for Windows, made of liquid glass. They bend and blur whatev
 
 Folders and Apps rest as small discs. Point at one and it flows open:
 
-![The app dock opening, and an app being moved to another place](images/dock.webp)
+![The app dock opening while the ring makes room for it, and an app being moved to another place](images/dock.webp)
 
 ## Install
 
@@ -30,7 +30,7 @@ Windows may warn you about `install.bat` because it came from the internet. You 
 
 ### Without installing
 
-Keep the three `.py` files in one folder and start the ones you want:
+Keep the three `.py` files and the `glass` folder together, and start the widgets you want:
 
 ```
 pythonw status_ring.py
@@ -38,7 +38,7 @@ pythonw folders.py
 pythonw apps.py
 ```
 
-`status_ring.py` works by itself. `folders.py` needs `status_ring.py` beside it, and `apps.py` needs both.
+They share one program: the first one you start carries the others. Each can still be started and quit by itself.
 
 ## How to use them
 
@@ -54,8 +54,8 @@ pythonw apps.py
 - **Add** something by dropping it on the glass, or click **Add**. It holds 12 folders and files.
 - **Click** a name to open it. A folder that is already open comes to the front.
 - **Point** at a folder for a moment to see its five newest files. Click one to open it, or drag it to where you need it.
-- **Drop a file on a folder's name** to copy it into that folder. Hold Shift to move it instead.
-- **The shelf** collects files from different places, attachments in emails too. Drag the shelf's row off the glass and all of them go together; then it is empty again. Right-click it to put the last ones back.
+- **Drop a file on a folder's name** to copy it into that folder. Hold Shift to move it instead. That goes for the files that the widget shows as well: drag one from its folder onto another.
+- **The shelf** collects files from different places, attachments in emails too. Drop them on its row, also from the folders in the widget, or a name from the list. Drag the shelf's row off the glass, or onto a folder, and all of them go together; then it is empty again. Right-click it to put the last ones back.
 - **Hold** the grip to the right of a name, and drag it up or down to rearrange the list.
 - **Drag** a name off the glass to copy that folder or file to where you drop it. The original stays.
 - **Right-click** a name to copy, move or remove it.
@@ -77,13 +77,14 @@ Apps that are open but not kept in the dock get a square for as long as they are
 - **Drag** a widget to move it. When a list is open, use the handle at the top.
 - **Ctrl + scroll**, or a pinch on the touchpad, changes the size.
 - **Right-click** for sizes and Quit.
-- When one widget opens, the others glide out of its way and come back afterwards.
+- When a list opens, whatever is in its way glides aside and comes back afterwards. Put one widget down on another, and it slides off its edge.
+- Unplug a monitor and its widgets move to the next screen. When it is back, so are they.
 
 ## Good to know
 
 - **Tested on** Windows 11 with Python 3.12. Windows 10 version 2004 or newer should work too, but hasn't been tried.
 - **Privacy:** the widgets never use the internet. The glass looks at the part of the screen behind it, on your graphics chip, and nothing is saved or sent. The microphone dot only asks Windows whether an app is using the microphone; it never listens.
-- **Memory:** about 40 MB for each widget.
+- **Memory:** about 30 MB for all three together at rest, and a little more while a list is open.
 - **Screenshots** don't show the widgets. They leave themselves out of screen captures so that the glass doesn't see itself.
 - Your lists and settings are in `%APPDATA%\FluentStatusRing`.
 
@@ -91,10 +92,20 @@ Apps that are open but not kept in the dock get a square for as long as they are
 
 It is plain Python with nothing added. The widgets talk to Windows directly through `ctypes`:
 
-- The glass is a Direct3D 11 shader. It bends light through a rounded edge by Snell's law, for 14 wavelengths separately, which is where the rainbow comes from.
+- The glass is a Direct3D 11 shader. It bends light through a rounded edge by Snell's law, for 14 wavelengths separately, which is where the rainbow comes from. A disc and a list are the same piece of glass, which gets thicker as it opens.
 - The picture behind the glass comes from Windows' desktop duplication, and the finished glass goes straight to the screen through DirectComposition.
 - Text and icons are drawn with GDI+.
 - All movement comes from damped springs, so anything can change direction halfway without a jolt.
+- At rest the widgets wake up only a few times a second. They redraw when what is behind them really looks different, which the graphics chip checks by itself, and Windows tells them when the volume or a window changes.
+
+| In the `glass` folder | |
+|---|---|
+| `motion.py` | Blends and springs |
+| `windows.py` | Everything needed of Windows |
+| `chip.py` | The glass itself |
+| `widget.py` | What the widgets share: window, manners, and the loop that runs them |
+| `ring.py`, `folders.py`, `apps.py` | The three widgets |
+| `pick.py` | Windows' picker, for adding things |
 
 ## License
 
