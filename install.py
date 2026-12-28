@@ -7,6 +7,7 @@
 """
 
 import ctypes
+import json
 import os
 import shutil
 import subprocess
@@ -24,7 +25,8 @@ SETTINGS = os.path.join(os.environ.get("APPDATA", ""), "FluentStatusRing")
 WIDGETS = (("status_ring.py", "Glass Ring", "ring.ico", "FluentStatusRing"),
            ("folders.py", "Glass Folders", "folders.ico", "FluentFolders"),
            ("apps.py", "Glass Apps", "apps.ico", "FluentApps"))
-PARTS = ("__init__", "motion", "windows", "chip", "widget", "ring", "folders", "apps", "pick")
+PARTS = ("__init__", "motion", "windows", "chip", "widget", "ring", "files", "folders", "keys",
+         "programs", "apps", "pick")
 FILES = [f for f, *_ in WIDGETS] + [os.path.join("glass", p + ".py") for p in PARTS]
 
 
@@ -112,8 +114,21 @@ def install(program, autostart):
           (", and start with Windows" if autostart else ""))
 
 
+def give_back():
+    """Windows gets its own Windows + S back, if the dock has taken its place."""
+    try:
+        with open(os.path.join(SETTINGS, "apps.json"), encoding="utf-8") as f:
+            took = json.load(f).get("took")
+        from glass.keys import without
+        if took and without("S", False):
+            print("\n  Windows + S is Windows' own again the next time you sign in.")
+    except (OSError, ValueError, AttributeError, ImportError):
+        pass
+
+
 def uninstall():
     close_running()
+    give_back()
     for _, name, *_ in WIDGETS:
         path = os.path.join(STARTUP, name + ".lnk")
         if os.path.exists(path):

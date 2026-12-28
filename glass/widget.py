@@ -1,5 +1,5 @@
 """What the widgets share: a window with a drop of glass in it that moves on springs, manners
-towards each other, and the loop that runs them all.
+towards each other and to what fills the screen, and the loop that runs them all.
 
 At rest a widget is a disc. It can be dragged, it swells and ripples when touched, and the
 light on it follows a pointer that comes near. When another widget opens over it, it glides
@@ -22,9 +22,9 @@ from ctypes import byref
 from .chip import AROUND, SETTINGS, Chip, Glass, GpuError, Wallpaper
 from .motion import Spring, clamp, lerp, mix, smooth
 from .windows import (F, P, POINT, STARTUP, TRACKMOUSE, U, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-                      WNDCLASS, WNDPROC, Surface, animations_on, argb, cursor,
-                      desktop_available, dwm, gp, kernel, light_theme, monitor_of, ole,
-                      read_power, user, wide)
+                      WNDCLASS, WNDPROC, Surface, animations_on, argb, asleep, class_of, cursor,
+                      desktop_available, dwm, each_window, gp, kernel, light_theme, monitor_of, ole,
+                      read_power, user, wide, window_box)
 
 LIGHT = -2.2                    # where light comes from at rest: over the left shoulder
 SWEEP_S = 0.75                  # a sweep of light down through the glass
@@ -46,7 +46,7 @@ WIDGETS = {"ring": ("ring", "Ring", "FluentStatusRing"),
            "apps": ("apps", "Apps", "FluentApps")}
 NEWS, BEAT = 0x8001, 0x8002     # messages to itself: something was found out; time for a frame
 EARLY = 0.03                    # how much sooner it can ask how things are, to wake up less
-FLAT = (0.0, 0.0, 1.0, 1.0) + (0.0,) * 4
+FLAT, DARK = (0.0, 0.0, 1.0, 1.0) + (0.0,) * 4, (0.0,) * 8      # no pane, no rainbow
 
 family = []                     # the widgets that are showing
 wanted = []                     # and those that have been asked for
@@ -74,6 +74,7 @@ class Widget:
     KIND, TITLE, FILE = "FluentWidget", "Widget", "widget.json"
     SCALE_MAX = 1.0
     polls = False                               # it only asks how things are, now and then
+    calm = False                                # nothing moves but its colours
     opened = pinned = False                     # whether it is more than a disc
 
     def __init__(self):
@@ -124,6 +125,7 @@ class Widget:
         self.told = None                            # what the others know of this one
         self.pressed = self.moved = self.hover = self.closing = False
         self.held = False                           # a menu is open
+        self.away = self.seen = False               # it left its screen to another; its window shows
         self.grip = self.press_at = (0, 0)
         self.trail = (0.0, 0.0)
         self.save_at = self.due = 0.0               # when to save, and to take a step
@@ -137,12 +139,10 @@ class Widget:
         self.place(cfg)
         self.keep_on_screen()
         self.apply_mode()
-        self.fold.to = 1.0
-        self.light.x = LIGHT - 4.4                  # light runs round as it lands
         self.last = time.perf_counter()
         family.append(self)
+        self.arrive()
         self.step()
-        user.ShowWindow(self.hwnd, 8)               # show without taking focus
         self.give_way()
 
     def begin(self, cfg):
@@ -503,6 +503,38 @@ class Widget:
         """Whether something is being done with it that is not to be disturbed."""
         return self.held
 
+    # -- coming and going ----------------------------------------------------
+
+    def arrive(self):
+        """Come down onto the screen, with light running round as it lands."""
+        self.fold.tune(0.66, 0.80)
+        self.fold.to = 1.0
+        self.light.x = self.light.to - 4.4
+
+    def leave(self):
+        """Go up and out of sight. step() sees to the rest once it is."""
+        self.fold.tune(0.40, 1.0)
+        self.fold.to = 0.0
+
+    def make_way(self):
+        """Leave the screen to what fills it, or come back when that is over; not while
+        something is being done with it."""
+        filled = monitor_of(self.px.x, self.py.x)[0] in stage.filled
+        if filled != self.away and not self.closing and not (
+                filled and (self.pressed or self.engaged())):
+            self.away = filled
+            self.leave() if filled else self.arrive()
+
+    def hide(self):
+        """Out of sight, it needs no watch on the screen either, so nothing is in the way of
+        a video or a game."""
+        self.seen = False
+        user.ShowWindow(self.hwnd, 0)
+        if self.hover:
+            self.left()
+        self.glass.unwatch()
+        self.glass.blind()
+
     # -- backdrop ------------------------------------------------------------
 
     def apply_mode(self):
@@ -633,7 +665,7 @@ class Widget:
 
     def notices(self, at):
         """Whether a pointer that moved is near enough for the light to follow it."""
-        if at == self.pointer:
+        if at == self.pointer or not self.seen:
             return False
         self.pointer = at
         x, y, w, h = self.body()
@@ -704,6 +736,8 @@ class Widget:
         now = time.perf_counter()
         dt = min(now - self.last, 1 / 30)
         self.last = now
+        if stage.filled or self.away:
+            self.make_way()
         if self.pressed and self.moved:
             self.follow(dt)
         if self.gliding:
@@ -715,20 +749,37 @@ class Widget:
             self.go_home(now)
 
         self.aim_light()
-        active = False
+        active = drawn = False
         for s in self.springs:
             active |= s.step(dt)
         for s in self.inks():
-            self.dirty |= s.step(dt)
-        if self.closing and self.fold.x < 0.06:
-            user.DestroyWindow(self.hwnd)
-            return 1.0
+            drawn |= s.step(dt)
+        self.dirty |= drawn
+        if not self.fold.to and self.fold.x < 0.02:
+            if self.closing:
+                user.DestroyWindow(self.hwnd)
+                return 1.0
+            if self.seen:
+                self.hide()
         active |= self.settle(now, active or self.dirty)
-        active |= (now - self.swept < SWEEP_S or now - self.rippled < 1.2 or self.dirty
-                   or self.gliding)
+        active |= drawn or now - self.swept < SWEEP_S or now - self.rippled < 1.2 or self.gliding
+        out = self.away and not self.seen           # nobody can see it, so it draws nothing
+        if not out:
+            active = self.look_and_draw(now, dt, active or self.dirty)
+        if self.save_at and now >= self.save_at:
+            self.save_cfg()
+        if active or self.pressed and self.moved:
+            return 0.0
+        times = [self.save_at, self.back_at, 0.0 if out else self.look_due, *self.times(now)]
+        if self.roam > now:
+            times.append(self.roam)
+        return max(0.002, min([t for t in times if t] + [now + 10.0]) - time.perf_counter())
 
+    def look_and_draw(self, now, dt, active):
+        """Look behind the glass, and draw it if anything is different. Whether there is more
+        to come."""
         try:
-            new = self.look_behind(now, active)
+            new = self.look_behind(now, active and not self.calm)
         except GpuError:
             new = self.no_chip(now)
         self.aim_tone()
@@ -736,14 +787,10 @@ class Widget:
             self.dirty = active = True
         if active or self.dirty or new:
             self.render(now, only_behind=not (active or self.dirty))
-        if self.save_at and now >= self.save_at:
-            self.save_cfg()
-        if active or self.dirty or self.pressed and self.moved:
-            return 0.0
-        times = [t for t in (self.save_at, self.back_at, self.look_due, *self.times(now)) if t]
-        if self.roam > now:
-            times.append(self.roam)
-        return max(0.002, min(times + [now + 10.0]) - time.perf_counter())
+        if not self.seen:
+            self.seen = True                        # its first picture is there
+            user.ShowWindow(self.hwnd, 8)           # without taking focus
+        return active or self.dirty
 
     def grown(self):
         """How large it is shown, compared to its pictures."""
@@ -798,6 +845,10 @@ class Widget:
         """Sixteen numbers for the panes that rise from the glass, or none."""
         return FLAT * 2
 
+    def rainbow(self, lens, now):
+        """Eight numbers for a rainbow that runs round the glass, or none."""
+        return DARK
+
     def draw_content(self, g, now, t):
         """What lies on the glass, onto a clean sheet of which the middle is the glass's."""
 
@@ -841,11 +892,12 @@ class Widget:
                     t, float(self.mode == "none"), clamp(max((1 - fold) * 5, self.haze()), 0, 5),
                     clamp(fold * 5), front, force, float(coming), self.stir)
         v[56:72] = self.plates(R)
+        v[76:84] = self.rainbow(R, now)
         more = 1.4 * self.margin + trail * R
         glass.only(x, y, abs(a) * w + abs(b) * h + more, abs(b) * w + abs(d) * h + more)
         try:
             glass.draw(ink or (None if glass.inked else self.ink), spot != self.seen_at,
-                       only_behind)
+                       only_behind or self.calm, self.calm)
             self.seen_at, self.lit = spot, (glass.lum, glass.uneven)
             if only_behind:
                 self.keep_pace(now)
@@ -975,8 +1027,11 @@ class Widget:
         if self.hover:
             return False
         self.hover = True
-        user.TrackMouseEvent(byref(TRACKMOUSE(ctypes.sizeof(TRACKMOUSE), 2, self.hwnd, 0)))
+        self.watch_pointer()
         return True
+
+    def watch_pointer(self):
+        user.TrackMouseEvent(byref(TRACKMOUSE(ctypes.sizeof(TRACKMOUSE), 2, self.hwnd, 0)))
 
     def strayed(self):
         """Whether the pointer has gone far enough from where it was pressed to be a drag."""
@@ -1050,9 +1105,9 @@ class Widget:
 
     def quit(self):
         self.closing = True
+        user.SetPropW(self.hwnd, "GlassKin", None)  # asked for now, it has to come afresh
         self.save_cfg()
-        self.fold.tune(0.40, 1.0)
-        self.fold.to = 0.0
+        self.leave()
         self.announce()                             # the others can have their places back
 
     def message(self, hwnd, msg, wp, lp):
@@ -1101,6 +1156,8 @@ class Widget:
             self.look_due = 0.0
         elif msg == 0x0021:
             return 3                                                # click, no focus
+        elif msg == 0x0112 and wp & 0xFFF0 == 0xF060:
+            pass                                    # Alt + F4 is meant for another window
         elif msg == 0x0010:
             self.quit()
         elif msg == 0x0016 and wp:                                  # signing out
@@ -1146,6 +1203,69 @@ class Power:
 
 
 power = Power()
+
+
+class Stage:
+    """Knows which screens something has to itself: a video, a presentation, a game. The
+    widgets there leave until it is over."""
+    due = again = 0.0                               # when to look; when to look at everything
+    front = None                                    # which window was in front, and how
+    filled = frozenset()                            # those screens
+
+    def look(self, now, soon):
+        """Four times a second, at next to no cost: all windows are only gone through when
+        the one in front has changed, or every other second in case."""
+        if self.due > soon:
+            return
+        self.due = now + 0.25
+        hwnd = user.GetForegroundWindow()
+        if self.filled and any(w.hwnd == hwnd and w.engaged() for w in family):
+            return                                  # one was called up over it, but it goes on
+        front = hwnd, window_box(hwnd), user.GetWindowLongPtrW(hwnd, -16)
+        if front == self.front and now < self.again:
+            return
+        self.front, self.again = front, now + 2.0
+        was, self.filled = self.filled, self.find()
+        if self.filled != was:
+            for w in family:
+                w.due = 0.0
+
+    @staticmethod
+    def find():
+        """On each screen, the first window of some size decides. In full screen it has no
+        frame. One that can be moved or resized is only a large window, even if it is exactly
+        as large as the screen."""
+        todo, filled = dict(monitor_of(w.px.x, w.py.x)[:2] for w in family), set()
+
+        def see(hwnd, front=False):
+            # Not tools, or what is never used itself or lets clicks through.
+            if (not user.IsWindowVisible(hwnd) or not user.GetWindowTextLengthW(hwnd)
+                    or user.GetWindowLongPtrW(hwnd, -20) & 0x080000A0):
+                return False
+            box = window_box(hwnd)
+            over = [m for m, full in todo.items() if shared(box, full) > 0.5 * shared(full, full)]
+            # Start and its like have a screen to themselves too, but most of it is empty.
+            if over and not asleep(hwnd) and class_of(hwnd) != "Windows.UI.Core.CoreWindow":
+                style = user.GetWindowLongPtrW(hwnd, -16)
+                framed = style & 0x00C00000 == 0x00C00000 or style & 0x00040000
+                for monitor in over:
+                    # A browser takes off a line when someone types elsewhere meanwhile.
+                    left, top, right, bottom = todo[monitor]
+                    whole = not framed and (box[0] <= left + 2 and box[1] <= top + 2
+                                            and box[2] >= right - 2 and box[3] >= bottom - 2)
+                    if whole:
+                        filled.add(monitor)
+                    if whole or not front:
+                        del todo[monitor]
+            return not todo
+        # Windows leaves its own apps out of the list when they are in full screen, so the one
+        # in front is asked by itself. Otherwise only the list tells what lies on top.
+        if not see(user.GetForegroundWindow(), front=True):
+            each_window(see)
+        return frozenset(filled)
+
+
+stage = Stage()
 
 
 class Pace:
@@ -1203,6 +1323,9 @@ def survey(desk, now, wait=0):
     seen = desk.look(now, wait)
     if seen is None:
         desk.gap = max(0.02, min(0.5, desk.retry - now))
+        for w in family:
+            if w.glass.desk is desk:
+                w.due = 0.0                         # it has to see how to do without
     elif desk.first:
         desk.gap = 0.004                            # a new watch has yet to show its first
     else:
@@ -1226,10 +1349,11 @@ def turn():
         now = time.perf_counter()
         # Waking up costs more than what there is to do then. So at rest, what is due soon is
         # done now, and all of them share a few wakings a second.
-        moving = any(not w.due for w in family)
+        moving = any(not w.due and not w.calm for w in family)
         soon = now if moving else now + EARLY
         power.look(now)
-        while wanted:
+        stage.look(now, soon)
+        while wanted and not going(wanted[0]):
             try:
                 bring(wanted.pop(0))
             except Exception:
@@ -1255,14 +1379,14 @@ def turn():
                         w.due += time.perf_counter()
             except Exception:
                 mend(w)
-        times = [w.due for w in family]
+        times = [stage.due] + [w.due for w in family]
         asked = {w.glass.chip for w in family if w.glass.unsure}
         for chip in asked:
             chip.flush()                            # or it would not even begin
             times.append(now + 0.006)               # it will know by then
         for chip in Chip.cards.values():
             times += [desk.due for desk in chip.desktops.values()] + chip.trims[:1]
-        return max(0.0, min(times, default=0.0) - time.perf_counter())
+        return max(0.0, min(times) - time.perf_counter())
     finally:
         in_turn = False
 
@@ -1285,6 +1409,12 @@ def live():
 leaving = []                    # all that ever came, until they are freed
 mended = {}                     # when each kind last had to be started afresh
 noted = []                      # what was written down
+
+
+def going(name):
+    """Whether one is just leaving. It has to be gone before it can be shown afresh."""
+    return any(type(w).__name__ == WIDGETS[name][1] and (w.closing or w not in family)
+               for w in leaving)
 
 
 def bring(name):

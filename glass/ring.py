@@ -5,7 +5,8 @@ brightness and the mic while those are in use. The centre glyph rests on Wi-Fi
 and morphs -- strokes swinging round or drawing in and growing out, never crossing
 or cross-fading -- to whichever control you just touched, then settles back.
 
-A small dot above the Wi-Fi sign shows while any app is using the microphone.
+A small dot above the Wi-Fi sign shows while any app is using the microphone. A click on
+it mutes every microphone, and it turns red; another click lets them be heard again.
 
 Scroll to change the volume, drag with the left mouse button, click for Quick
 Settings, Ctrl + wheel (or pinch) to resize, right-click for the menu.
@@ -364,6 +365,16 @@ class Wifi:
             self.api.WlanFreeMemory(p)
 
 
+def id_of(device):
+    """What Windows calls a speaker or microphone."""
+    name = P()
+    if com(device, 5, "up")(byref(name)):
+        return None
+    ident = ctypes.wstring_at(name.value)
+    ole.CoTaskMemFree(name)
+    return ident
+
+
 class Endpoint:
     """Level and mute of the default speaker (0) or microphone (1)."""
 
@@ -387,12 +398,8 @@ class Endpoint:
             self.close()
             return
         try:
-            name = P()
-            if com(dev, 5, "up")(byref(name)):
-                return
-            ident = ctypes.wstring_at(name.value)
-            ole.CoTaskMemFree(name)
-            if ident == self.id and self.vol:
+            ident = id_of(dev)
+            if not ident or ident == self.id and self.vol:
                 return
             self.close()
             self.vol = fetch(dev, 3, "pup", byref(self.IID), 23, None)
@@ -447,24 +454,44 @@ class Audio:
         self.out.refresh()
         self.mic.refresh()
 
-    def listening(self):
-        """True while any app is recording from any microphone. This only asks
-        Windows whether one is; no sound is ever opened or read."""
-        mics, n = self.enum and fetch(self.enum, 3, "iu", 1, 1), U()
-        if not mics:
-            return False
-        try:
+    def _each_mic(self, use):
+        """What `use` makes of every microphone that is there."""
+        mics, n, out = self.enum and fetch(self.enum, 3, "iu", 1, 1), U(), []
+        if mics:
             com(mics, 3, "up")(byref(n))
-            return any(self._in_use(mics, i) for i in range(n.value))
-        finally:
+            for i in range(n.value):
+                mic = fetch(mics, 4, "i", i)
+                if mic:
+                    out.append(use(mic))
+                    release(mic)
             release(mics)
+        return out
 
-    def _in_use(self, mics, i):
-        mic = manager = sessions = None
+    def mics(self):
+        """Every microphone as (what it is called, whether an app is recording from it,
+        whether it is muted). This only asks Windows; no sound is ever opened or read."""
+        return self._each_mic(lambda mic: (id_of(mic), self._in_use(mic), self._muted(mic)))
+
+    def hush(self, off, which):
+        """Mute these microphones, or let them be heard again."""
+        self._each_mic(lambda mic: id_of(mic) in which and self._muted(mic, off))
+
+    @staticmethod
+    def _muted(mic, to=None):
+        """Whether a microphone is muted, after making it so or not, if that is asked."""
+        vol, now = fetch(mic, 3, "pup", byref(Endpoint.IID), 23, None), I()
+        if vol:
+            if to is not None:
+                com(vol, 14, "uip")(int(to), None)
+            com(vol, 15, "up")(byref(now))
+            release(vol)
+        return bool(now.value)
+
+    def _in_use(self, mic):
+        manager = sessions = None
         n, state = I(), I()
         try:
-            mic = fetch(mics, 4, "i", i)
-            manager = mic and fetch(mic, 3, "pup", byref(self.SESSIONS), 23, None)
+            manager = fetch(mic, 3, "pup", byref(self.SESSIONS), 23, None)
             sessions = manager and fetch(manager, 5, "")
             if not sessions:
                 return False
@@ -478,8 +505,8 @@ class Audio:
                         return True
             return False
         finally:
-            for obj in (sessions, manager, mic):
-                release(obj)
+            release(sessions)
+            release(manager)
 
     def close(self):
         self.out.close()
@@ -560,10 +587,14 @@ class Ring(Widget):
         self.level = Spring(self.batt / 100, 0.70, 0.90)
         self.morphing = Spring(1.0, 0.38, 0.68)
         self.dot_pop = [Spring(1.0, 0.34, 0.42, 0.004) for _ in DOTS]
-        self.mic_dot = Spring(float(self.audio.listening()), 0.40, 0.52, 0.004)
+        self.mic_dot = Spring(0.0, 0.40, 0.52, 0.004)   # is an app listening
+        self.mic_red = Spring(0.0, 0.26, 1.0, 0.004)    # and does it hear nothing
+        self.near_dot = Spring(0.0, 0.24, 0.70, 0.004)  # the pointer is on the dot
+        self.hushed = set()                         # microphones that were muted from here
         self.direct = True
         self.springs.append(self.zoom)
-        self.moving = [self.level, self.morphing, self.mic_dot] + self.dot_pop
+        self.moving = [self.level, self.morphing, self.mic_dot, self.mic_red,
+                       self.near_dot] + self.dot_pop
 
         # Glyph
         self.key = self.rest_key()
@@ -578,6 +609,7 @@ class Ring(Widget):
         self.set_dots("vol", instant=True)
         self.rest_at = 0.0
         self.shine_t0 = -9.0
+        self.listen()
 
     # -- settings and size ---------------------------------------------------
 
@@ -758,6 +790,64 @@ class Ring(Widget):
             return [0.24 + 0.76 * (0.5 + 0.5 * math.sin(t * 2.6))] * 4
         return None
 
+    # -- the microphones -----------------------------------------------------
+
+    def listen(self):
+        """Is an app recording, and does it hear anything? The dot shows it as it is."""
+        mics = self.audio.mics()
+        if self.hushed:
+            loud = {name for name, _, muted in mics if not muted}
+            if loud & self.hushed:
+                self.hushed = set()                 # let be heard again, though not from here
+            elif loud:
+                self.hushed |= loud                 # plugged in since: that is meant as well
+                self.audio.hush(True, loud)
+                mics = self.audio.mics()
+        used = [muted for _, on, muted in mics if on]
+        on, red = float(bool(used or self.hushed)), float(all(used) and bool(used or self.hushed))
+        if on != self.mic_dot.to:
+            self.pop.v += 0.8
+        self.mic_dot.to, self.mic_red.to = on, red
+        return mics
+
+    def mute(self):
+        """Mute every microphone there is, as a meeting may use any of them; or let those be
+        heard again. It never does the second by itself."""
+        mics = self.listen()
+        if self.unheard():
+            self.audio.hush(False, self.hushed | {self.audio.mic.id} | {m[0] for m in mics if m[1]})
+            self.hushed = set()
+        else:
+            self.hushed = {name for name, _, muted in mics if not muted}
+            self.audio.hush(True, self.hushed)
+        self.listen()
+        self.mic_off = (self.audio.mic.read() or (0, False))[1]
+        self.tell_mic()
+
+    def unheard(self):
+        """Whether the microphones in use are muted; with none in use, the usual one."""
+        return bool(self.mic_red.to if self.mic_dot.to else self.mic_off)
+
+    def tell_mic(self):
+        """The glyph says what the dot stands for."""
+        self.flash(*("micOff" if self.unheard() else "micOn",) * 2)
+
+    def on_dot(self):
+        """Whether the pointer is on the dot, or near enough to a small one."""
+        k = 2 * self.r0 / (BOX + 4) * CONTENT
+        x, y = self.home[0] + k * (MIC_DOT[0] - CX), self.home[1] + k * (MIC_DOT[1] - CY)
+        return bool(self.mic_dot.to) and math.dist(cursor(), (x, y)) < max(16 * k, 8 * self.dpr)
+
+    def touch_dot(self, on):
+        """The pointer came to the dot, or left it. The dot grows, and the glyph turns into
+        a microphone for as long."""
+        if on != bool(self.near_dot.to):
+            self.near_dot.to = float(on)
+            if on:
+                self.tell_mic()
+            else:
+                self.rest_at = time.perf_counter() + 0.6
+
     # -- readings ------------------------------------------------------------
 
     def heard(self, what):
@@ -778,11 +868,14 @@ class Ring(Widget):
         changed = None
         if self.is_due("device", now, 10.0):
             self.audio.refresh()
+            if self.hushed:
+                self.listen()                       # there may be one more now
         if self.is_due("audio", now, 2.0):
             mic = self.audio.mic.read()
             if mic and mic[1] != self.mic_off:
                 self.mic_off = mic[1]
                 changed = ("micOff",) * 2 if self.mic_off else ("micOn",) * 2
+                self.listen()
             out = self.audio.out.read()
             if out and out != (self.vol, self.muted):
                 self.vol, self.muted = out
@@ -814,10 +907,7 @@ class Ring(Widget):
             self.due_at["listen"] = min(self.due_at["listen"], now)
         # These two can take part of a frame to answer; never mid-animation.
         if idle and self.is_due("listen", now, 0.7 if noted or not self.log.event else 5.0):
-            on = float(self.audio.listening())
-            if on != self.mic_dot.to:
-                self.mic_dot.to = on
-                self.pop.v += 0.8
+            self.listen()
         if idle and self.is_due("wifi", now, 1.0 if self.net in ("connecting", "available")
                                 else 4.0):
             net, bars = self.wifi.read()
@@ -836,9 +926,12 @@ class Ring(Widget):
     def tend(self, now):
         if self.rest_at and now >= self.rest_at:
             self.rest_at = 0.0
-            self.turn_into(self.rest_key())
-            self.set_dots("vol")
-            self.light.v -= 4.0
+            if not self.near_dot.to:
+                self.turn_into(self.rest_key())
+                self.set_dots("vol")
+                self.light.v -= 4.0
+            elif not self.key.startswith("mic"):    # the pointer is still on the dot
+                self.tell_mic()
 
     def settle(self, now, active):
         if self.src is not self.dst:
@@ -916,7 +1009,11 @@ class Ring(Widget):
         x, y, r = MIC_DOT
         r *= clamp(self.mic_dot.x, 0.0, 1.4)
         if r > 0.1:
-            self.dot(g, x, y, r, mix(*INK, t))
+            near = self.near_dot.x
+            if near > 0.004:
+                self.dot(g, x, y, r * (1.0 + 1.3 * near), mix(*INK, t), 0.16 * clamp(near))
+            self.dot(g, x, y, r * (1.0 + 0.35 * near),
+                     mix(mix(*INK, t), mix(*RED, t), clamp(self.mic_red.x)))
 
         off = mix(*INK, t) + (TRACK,)
         for i, (x, y) in enumerate(DOTS):
@@ -938,8 +1035,20 @@ class Ring(Widget):
 
     # -- input ---------------------------------------------------------------
 
+    def hovered(self):
+        super().hovered()
+        self.touch_dot(self.on_dot() and not (self.pressed and self.moved))
+
+    def left(self):
+        super().left()
+        self.touch_dot(False)
+
     def clicked(self):
-        open_quick_settings()
+        if self.on_dot():
+            self.mute()
+            self.touch_dot(True)
+        else:
+            open_quick_settings()
 
     def wheel(self, delta, resize):
         if resize:
@@ -998,12 +1107,16 @@ class Ring(Widget):
         self.save_cfg()
 
     def menu(self):
-        lines = [(10 + i, 8 if abs(self.scale_f - val) < 0.01 else 0, label)
-                 for i, (label, val) in enumerate(SIZES)] + [None]
+        there = self.listen()
+        lines = [(1, 8 * self.unheard() if there else 1, "Mute the microphone"), None]
+        lines += [(10 + i, 8 if abs(self.scale_f - val) < 0.01 else 0, label)
+                  for i, (label, val) in enumerate(SIZES)] + [None]
         lines += [(20 + i, 8 if self.mode == mode else 0, label)
                   for i, (label, mode) in enumerate(MODES)] + [None, (30, 0, "Quit")]
         pick = self.ask(lines)
-        if 10 <= pick < 20:
+        if pick == 1:
+            self.mute()
+        elif 10 <= pick < 20:
             self.zoom_by(SIZES[pick - 10][1] / self.scale_f)
         elif 20 <= pick < 30:
             self.set_mode(MODES[pick - 20][1])

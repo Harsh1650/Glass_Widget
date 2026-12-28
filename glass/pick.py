@@ -57,7 +57,7 @@ def files(what):
 
 def apps():
     """The same picker, looking at the list of installed apps."""
-    from .apps import APPS, item_of
+    from .programs import APPS, item_of
     box, out = picker(), []
     if box:
         place = item_of(APPS[:-1])

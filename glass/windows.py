@@ -40,6 +40,9 @@ user = bind("user32", """
     MonitorFromPoint:plu GetMonitorInfoW:ipp GetDpiForSystem:u
     SetProcessDpiAwarenessContext:ip RegisterClipboardFormatW:uw
     GetRawInputDeviceList:uppu GetRawInputDeviceInfoW:upupp
+    EnumWindows:ipp IsWindowVisible:ip GetWindowTextLengthW:ip GetWindowLongPtrW:lpi
+    GetForegroundWindow:p GetWindowRect:ipp GetClassNameW:ippi
+    OpenClipboard:ip GetClipboardData:pu CloseClipboard:i LockWorkStation:i
 """)
 gdi = bind("gdi32", """
     CreateCompatibleDC:pp DeleteDC:ip CreateDIBSection:pppuppu SelectObject:ppp
@@ -68,9 +71,9 @@ gp.GdiplusShutdown.restype = None
 kernel = bind("kernel32", """
     GetSystemPowerStatus:ip CreateFileW:pwuupuup DeviceIoControl:ipupupupp
     CloseHandle:ip CreateMutexW:ppiw GetModuleHandleW:pp FreeLibrary:ip
-    CreateEventW:ppiip WaitForSingleObject:upu
+    CreateEventW:ppiip WaitForSingleObject:upu GlobalLock:pp GlobalUnlock:ip
 """)
-dwm = bind("dwmapi", "DwmFlush:i")
+dwm = bind("dwmapi", "DwmFlush:i DwmGetWindowAttribute:upupu")
 ole = bind("ole32", """
     CoInitializeEx:ipu CoUninitialize:v CoCreateInstance:ippupp CLSIDFromString:iwp
     CoTaskMemFree:vp OleInitialize:ip OleUninitialize:v RegisterDragDrop:ipp
@@ -195,6 +198,52 @@ def monitor_of(x, y):
     monitor = user.MonitorFromPoint(packed, 2)
     user.GetMonitorInfoW(monitor, byref(info))
     return monitor, tuple(info.full), tuple(info.work)
+
+
+EACH = ctypes.WINFUNCTYPE(I, P, ctypes.c_ssize_t)
+
+
+def each_window(see):
+    """Show `see` every window, front to back, until it has seen enough and says True."""
+    each = EACH(lambda hwnd, _: not see(hwnd))
+    user.EnumWindows(ctypes.cast(each, P), None)
+
+
+def window_box(hwnd):
+    """Where a window is: left, top, right, bottom."""
+    box = wt.RECT()
+    user.GetWindowRect(hwnd, byref(box))
+    return box.left, box.top, box.right, box.bottom
+
+
+def asleep(hwnd):
+    """Whether a window is there but not shown, as on another desktop."""
+    hidden = U()
+    dwm.DwmGetWindowAttribute(hwnd, 14, byref(hidden), 4)
+    return bool(hidden.value)
+
+
+def class_of(hwnd):
+    name = ctypes.create_unicode_buffer(80)
+    user.GetClassNameW(hwnd, name, 80)
+    return name.value
+
+
+def pasted(hwnd):
+    """The text on the clipboard, in one line."""
+    if not user.OpenClipboard(hwnd):
+        return ""
+    try:
+        held = user.GetClipboardData(13)
+        at = held and kernel.GlobalLock(held)
+        if not at:
+            return ""
+        try:
+            return " ".join(ctypes.wstring_at(at).split())
+        finally:
+            kernel.GlobalUnlock(held)
+    finally:
+        user.CloseClipboard()
 
 
 def cursor():

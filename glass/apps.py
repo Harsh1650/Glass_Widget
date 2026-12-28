@@ -12,8 +12,12 @@ Drop a file on a square to open it with that app, or anywhere else to keep it he
 it there instead and the app's window comes forward, for the file to be dropped in that;
 of several windows it shows the previews, to be held over in the same way. The X on a
 preview closes that window. With nothing pointed at, the top line tells the time.
-Click + to choose from all installed apps. Hold a square and it comes loose, to be put
-somewhere else. Right-click one for its windows and the rest.
+Find under the squares stands in for the Start menu: it looks for a name, as it is typed, in
+all installed apps, Windows' settings and what can be done with the PC. An app that is open
+comes to the front, any other starts. A shortcut brings it up from anywhere.
+
+Click + to choose apps to keep. Hold a square and it comes loose, to be put somewhere else.
+Right-click one for its windows and the rest.
 """
 
 import ctypes
@@ -24,16 +28,18 @@ import queue
 import sys
 import threading
 import time
-from ctypes import byref, wintypes as wt
+from ctypes import byref
 
-from .folders import (HOLD_S, SHELLEXEC, SIZES, Folders, Page, ask_for, launch, parcel, shell)
+from .folders import (FEWEST, FOUND, HOLD_S, SHELLEXEC, SIZES, Folders, Page, ask_for, launch, parcel,
+                      shell)
+from .keys import FIND, KEYS, SNIP, WIN_S, Shortcut
 from .motion import Spring, clamp, lerp, mix, smooth
-from .widget import FLAT, NEWS, RED, SETTINGS
-from .windows import (BITMAPINFO, F, GUID, I, P, POINT, U, WDA_EXCLUDEFROMCAPTURE, Surface, argb,
-                      bind, com, cursor, dwm, gdi, gp, guid, kernel, monitor_of, ole, release, user,
-                      wide)
+from .programs import (APP_ID, APPS, SETTINGS_APP, STORE, VARIANT, Starter, begin, describe,
+                       from_taskbar, item_of, lasting, picture, read, words)
+from .widget import FLAT, NEWS, RED, SETTINGS, family
+from .windows import (F, I, P, POINT, U, WDA_EXCLUDEFROMCAPTURE, Surface, argb, asleep, bind, com,
+                      cursor, dwm, each_window, gp, guid, kernel, monitor_of, ole, release, user, wide)
 
-APPS = "shell:AppsFolder\\"
 CALM, KEEN = 8.0, 1.0           # seconds between looks at what is open: shut, and open
 HOLD_ON_S = 0.55                # how long to hold a file over a window to bring it forward
 
@@ -42,10 +48,8 @@ bind(gp, """
     SetImageAttributesColorMatrix:ipiippi
 """, "Gdip")
 bind(user, """
-    EnumWindows:ipp IsWindowVisible:ip GetWindow:ppu GetWindowTextLengthW:ip
-    GetWindowTextW:ippi GetWindowThreadProcessId:upp GetWindowLongPtrW:lpi IsIconic:ip
-    ShowWindowAsync:ipi GetForegroundWindow:p RegisterShellHookWindow:ip
-    DeregisterShellHookWindow:ip
+    GetWindow:ppu GetWindowTextW:ippi GetWindowThreadProcessId:upp IsIconic:ip
+    ShowWindowAsync:ipi RegisterShellHookWindow:ip DeregisterShellHookWindow:ip
 """)
 bind(kernel, """
     OpenProcess:puiu QueryFullProcessImageNameW:iuupp GetApplicationUserModelId:uppp
@@ -53,146 +57,13 @@ bind(kernel, """
 """)
 kernel.QueryFullProcessImageNameW.argtypes = [P, U, P, P]
 bind(dwm, """
-    DwmGetWindowAttribute:upupu DwmRegisterThumbnail:uppp DwmUnregisterThumbnail:up
-    DwmUpdateThumbnailProperties:upp DwmQueryThumbnailSourceSize:upp
+    DwmRegisterThumbnail:uppp DwmUnregisterThumbnail:up DwmUpdateThumbnailProperties:upp
+    DwmQueryThumbnailSourceSize:upp
 """)
-bind(gdi, "GetDIBits:ippuuppu")
 bind(shell, """
     SHGetPropertyStoreForWindow:uppp SHCreateShellItemArrayFromShellItem:uppp
     SHAssocEnumHandlers:uwip
 """)
-EACH = ctypes.WINFUNCTYPE(I, P, ctypes.c_ssize_t)
-
-
-# --- What Windows knows about apps ----------------------------------------------
-
-class KEY(ctypes.Structure):
-    _fields_ = [("set", GUID), ("id", U)]
-
-
-class VARIANT(ctypes.Structure):
-    _fields_ = [("kind", wt.WORD), ("rest", wt.WORD * 3), ("a", P), ("b", P)]
-
-
-APP_ID = KEY(guid("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), 5)
-TARGET = KEY(guid("{B9B4B3FC-2B51-4A42-B5D8-324146AFCF25}"), 2)
-ARGS = KEY(guid("{436F2667-14E2-4FEB-B30A-146C53B5B674}"), 100)
-ABOUT = KEY(guid("{0CEF7D53-FA64-11D1-A203-0000F81FEDEE}"), 3)
-ITEM = guid("{7E9FB0D3-919F-4307-AB2E-9B1860310C93}")
-IMAGES = guid("{BCC18B79-BA16-442F-80C4-8A59C30C463B}")
-STORE = guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")
-
-
-def item_of(path, kind=ITEM):
-    out = P()
-    return None if shell.SHCreateItemFromParsingName(path, None, byref(kind), byref(out)) else out.value
-
-
-def words(item, index, sig, *args):
-    """A piece of text that a method hands back, or nothing."""
-    out = P()
-    if com(item, index, sig)(*args, byref(out)) or not out.value:
-        return ""
-    found = ctypes.wstring_at(out.value)
-    ole.CoTaskMemFree(out)
-    return found
-
-
-def picture(path, n):
-    """Its icon as n x n pixels, blue green red alpha, or None."""
-    item, bmp = item_of(path, IMAGES), P()
-    if not item:
-        return None
-    ask = ctypes.WINFUNCTYPE(ctypes.c_long, P, ctypes.c_longlong, U, P)
-    table = ctypes.cast(item, ctypes.POINTER(P))[0]
-    hr = ask(ctypes.cast(table, ctypes.POINTER(P))[3])(item, n << 32 | n, 0x4, byref(bmp))
-    release(item)
-    if hr:
-        return None
-    dc, out = gdi.CreateCompatibleDC(None), ctypes.create_string_buffer(n * n * 4)
-    info = BITMAPINFO(40, n, -n, 1, 32)
-    good = gdi.GetDIBits(dc, bmp, 0, n, out, byref(info), 0)
-    gdi.DeleteDC(dc)
-    gdi.DeleteObject(bmp)
-    if not good:
-        return None
-    raw = bytearray(out.raw)
-    if not any(raw[3::4]):                          # an old icon without transparency
-        raw[3::4] = b"\xff" * (n * n)
-    return raw
-
-
-def shade_of(raw):
-    """The colour that an icon is remembered by: its vivid parts count for most."""
-    total, sums = 1e-6, [0.0, 0.0, 0.0]
-    for i in range(0, len(raw), 12):
-        b, g, r, a = raw[i:i + 4]
-        if a > 40:
-            weight = (max(r, g, b) - min(r, g, b)) ** 2 / 255 + 0.5
-            total += weight * a / 255
-            for k, v in enumerate((r, g, b)):
-                sums[k] += v * weight
-    return tuple(min(255.0, s / total) for s in sums)
-
-
-def describe(path, n):
-    """All there is to know about something to put in a square. None if it is gone."""
-    item = item_of(path)
-    if not item:
-        return None
-    try:
-        name = words(item, 5, "uup", 0)
-        app = words(item, 17, "upp", byref(APP_ID))
-        exe = os.path.expandvars(words(item, 17, "upp", byref(TARGET)))
-        args = words(item, 17, "upp", byref(ARGS))
-        low = path.lower()
-        if low.startswith(APPS.lower()):
-            app = app or path[len(APPS):]
-            if app == "Microsoft.Windows.Explorer":  # the one that does not say
-                exe = os.path.expandvars(r"%WINDIR%\explorer.exe")
-        elif low.endswith(".exe"):
-            exe, name = path, words(item, 17, "upp", byref(ABOUT)) or name
-        for end in (".lnk", ".exe", ".url"):
-            if name.lower().endswith(end):
-                name = name[:-len(end)]
-        raw = picture(path, n)
-        return {"path": path, "name": name, "app": app, "exe": exe, "args": args, "raw": raw, "n": n,
-                "shade": shade_of(raw) if raw else (128.0, 128.0, 128.0)}
-    finally:
-        release(item)
-
-
-def lasting(path):
-    """The best way to remember an app. A shortcut can be deleted, for one when it is
-    taken off the taskbar; the list of installed apps goes on."""
-    if not path.lower().endswith((".lnk", ".exe")):
-        return path
-    item = item_of(path)
-    if not item:
-        return path
-    app = words(item, 17, "upp", byref(APP_ID))
-    release(item)
-    if app:
-        found = item_of(APPS + app)
-        if found:
-            release(found)
-            return APPS + app
-    return path
-
-
-def from_taskbar():
-    """What to begin with: File Explorer, and what is pinned to the taskbar."""
-    place = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Internet Explorer"
-                         r"\Quick Launch\User Pinned\TaskBar")
-    try:
-        links = [os.path.join(place, n) for n in sorted(os.listdir(place)) if n.endswith(".lnk")]
-    except OSError:
-        links = []
-    out = []
-    for path in [APPS + "Microsoft.Windows.Explorer"] + [lasting(p) for p in links]:
-        if path.lower() not in (p["path"].lower() for p in out):
-            out.append({"path": path})
-    return out
 
 
 class Watcher:
@@ -223,21 +94,18 @@ class Watcher:
         return app, exe
 
     def __call__(self):
-        found, hidden = [], U()
+        found = []
 
-        def see(hwnd, _):
+        def see(hwnd):
             if not user.IsWindowVisible(hwnd) or not user.GetWindowTextLengthW(hwnd):
-                return 1
+                return
             style = user.GetWindowLongPtrW(hwnd, -20)
             if style & 0x80 or not style & 0x40000 and (
                     style & 0x08000000 or user.GetWindow(hwnd, 4)):
-                return 1        # a tool, a pop-up that is never used itself, or a dialog
-            dwm.DwmGetWindowAttribute(hwnd, 14, byref(hidden), 4)
-            if not hidden.value:                    # asleep, or on another desktop
+                return          # a tool, a pop-up that is never used itself, or a dialog
+            if not asleep(hwnd):
                 found.append(hwnd)
-            return 1
-        each = EACH(see)
-        user.EnumWindows(ctypes.cast(each, P), None)
+        each_window(see)
         self.known = {h: self.known.get(h) or self.owner(h) for h in found}
         # The widgets' own pickers are not apps.
         return [(h, *self.known[h]) for h in found if not (
@@ -425,7 +293,8 @@ class Previews(Page):
 class Apps(Folders):
     """The folder widget with squares instead of rows."""
 
-    KIND, TITLE, FILE, MOST = "FluentApps", "Apps", "apps.json", 30
+    KIND, TITLE, FILE, MOST, SHOWN = "FluentApps", "Apps", "apps.json", 30, 6   # previews at once
+    FIND, BEFORE = "Find apps and settings", "All apps, the most used first"
     tiles = ()
     cols = 4
 
@@ -440,7 +309,7 @@ class Apps(Folders):
 
     @property
     def slots(self):
-        return [s for t in self.tiles for s in t.springs] + [self.plus]
+        return [s for t in self.tiles for s in t.springs] + [self.plus, self.near_find]
 
     @slots.setter
     def slots(self, _):
@@ -448,6 +317,10 @@ class Apps(Folders):
 
     def begin(self, cfg):
         self.plus = Spring(0.0, 0.26, 0.62, 0.004)  # the + under the pointer
+        self.near_find = Spring(0.0, 0.18, 1.0, 0.004)      # and Find
+        self.icons, self.wanted, self.small = {}, (), 0     # of what was found; which are needed;
+        self.known_at = 0.0                         # their size. When it was seen what there is
+        self.shortcut = Shortcut(cfg.get("key"), cfg.get("took"))
         super().begin(cfg)
         self.jobs, self.watcher = queue.SimpleQueue(), Watcher()
         self.scan_at, self.scanning, self.target = 0.0, False, None
@@ -469,8 +342,19 @@ class Apps(Folders):
         # then makes up for what it leaves out, such as a new title.
         self.word = user.RegisterWindowMessageW("SHELLHOOK")
         user.RegisterShellHookWindow(self.hwnd)
+        self.see_what_there_is()                    # so that Find has its first answer ready
+        self.afresh = user.RegisterWindowMessageW("TaskbarCreated")
+        self.shortcut.hwnd = self.hwnd
+        self.listen()
 
-    word = None
+    word = afresh = None
+
+    def listen(self):
+        """For the shortcut, if it is not there yet: who had it may have gone."""
+        took = self.shortcut.took
+        self.shortcut.listen()
+        if self.shortcut.took != took:
+            self.save_at = time.perf_counter() + 0.6
 
     def on_message(self, hwnd, msg, wp, lp):
         if msg == self.word:
@@ -478,11 +362,23 @@ class Apps(Folders):
             if wp in (1, 2) or self.opened and wp & 0x7FFF == 4:
                 self.scan_at = min(self.scan_at, time.perf_counter() + 0.08)
             return 0
+        if msg == 0x0312:                           # a shortcut
+            if wp == FIND:
+                self.call()
+            elif wp == SNIP:
+                self.errand("open", launch, "ms-screenclip:")
+            return 0
+        if msg == self.afresh:                      # Explorer has just started: what did it leave?
+            self.listen()
         return super().on_message(hwnd, msg, wp, lp)
 
     def gone(self):
+        self.shortcut.close()
         user.DeregisterShellHookWindow(self.hwnd)
         super().gone()
+
+    def settings(self):
+        return {**super().settings(), "key": self.shortcut.name, "took": self.shortcut.took}
 
     # -- settings and place --------------------------------------------------
 
@@ -493,7 +389,7 @@ class Apps(Folders):
         return cfg
 
     @staticmethod
-    def beside():
+    def neighbour():
         """The folder widget's place and size, to sit next to and to match."""
         try:
             with open(os.path.join(SETTINGS, Folders.FILE), encoding="utf-8") as f:
@@ -503,11 +399,11 @@ class Apps(Folders):
             return None
 
     def first_size(self):
-        beside = self.beside()
+        beside = self.neighbour()
         return beside[2] if beside else super().first_size()
 
     def first_place(self):
-        beside, r = self.beside(), self.radius(self.scale_f)
+        beside, r = self.neighbour(), self.radius(self.scale_f)
         if beside:
             x, y = beside[0] * self.unit, beside[1] * self.unit
         else:
@@ -522,7 +418,7 @@ class Apps(Folders):
         return ""
 
     def rows(self):
-        return len(self.tiles) + 1                  # and the + at the end
+        return len(self.tiles) + 1                  # and the + at the end; Find is not counted
 
     def measure(self):
         """As many squares side by side as makes a pleasant shape."""
@@ -532,33 +428,58 @@ class Apps(Folders):
         u = self.u
 
         self.square, self.pitch = 2 * round(25 * u), 2 * round(25 * u) + round(8 * u)
-        self.side, self.head = round(14 * u), round(30 * u)
+        self.edge, self.head = round(14 * u), round(30 * u)
         self.art = 2 * round(16.5 * u)              # an icon's width, exact to the pixel
-        lines = math.ceil(n / self.cols)
+        if self.small != 2 * round(10 * u):
+            self.small = 2 * round(10 * u)          # and of one that was found
+            self.drop_icons()
         gap = self.pitch - self.square
-        self.HX = math.ceil((self.cols * self.pitch - gap + 2 * self.side) / 2)
-        self.HY = math.ceil((lines * self.pitch - gap + self.head + self.side) / 2)
-        most = max([len(t.windows) for t in self.tiles] + [2])
-        self.reserve = self.strip(most)[3]
+        self.HX = math.ceil((max(self.cols, 4) * self.pitch - gap) / 2) + self.edge     # Find needs that
+        self.side = self.HX - math.ceil((self.cols * self.pitch - gap) / 2)     # where squares begin,
+        self.low = self.head + math.ceil(n / self.cols) * self.pitch - gap      # and end
+        self.HY = math.ceil((self.low + round(8 * u) + self.tall + round(7 * u)) / 2)
+        self.previews = self.strip(self.most_windows())[3]
+        self.full, self.reserve = (max(v, self.previews) for v in (self.full, self.reserve))
+
+    previews = 0                                    # room for the previews there can be
+
+    def most_windows(self):
+        return max([len(t.windows) for t in self.tiles] + [2])
+
+    def needs(self):
+        """How high it is with the previews there can be, or with a few rows of what was found."""
+        previews = self.strip_in(self.most_windows(), 58 * max(self.cols, 4) - 8, 1.0)[3]
+        return 58 * math.ceil(self.rows() / self.cols) + 80 + max(30 + 28 * FEWEST, previews)
+
+    def fit_rows(self):
+        super().fit_rows()
+        self.reserve = max(self.reserve, self.previews)
+
+    def find_box(self):
+        return self.HX, self.low + 8 * self.u + self.tall / 2, self.HX - 10 * self.u, self.tall / 2 - self.u
 
     def strip(self, n):
         """The previews of n windows: how many side by side, the size of each, and how
         much taller they make the dock."""
-        u = self.u
-        n = min(n, len(self.glints))
-        cols = n if n <= 3 else 3
-        w = min((2 * self.HX - 2 * self.side - (cols - 1) * 8 * u) / cols, 190 * u)
+        return self.strip_in(n, 2 * (self.HX - self.edge), self.u)
+
+    def strip_in(self, n, room, u):
+        n = min(n, self.SHOWN)
+        cols = min(n, 3)
+        w = min((room - (cols - 1) * 8 * u) / cols, 190 * u)
         h = 0.60 * w + 21 * u                       # a line for its title under each
         return cols, w, h, 2 * round((math.ceil(n / cols) * (h + 7 * u) + 4 * u) / 2)
 
     def taller(self):
-        """How much is added for the previews that are open."""
+        """How much is added for the previews that are open, or for what was found."""
+        if self.peeking is FOUND:
+            return super().taller()
         return self.strip(len(self.peeking.windows))[3] if self.peeking else 0
 
     def boxes(self, page):
         """Where the previews are on a page, from its top left."""
         cols, w, h, _ = self.strip(len(page.items))
-        u, out, n = self.u, [], min(len(page.items), len(self.glints))
+        u, out, n = self.u, [], min(len(page.items), self.SHOWN)
         top = 9 * u if self.above else -5 * u
         for i in range(n):
             row, col = divmod(i, cols)
@@ -576,18 +497,27 @@ class Apps(Folders):
         return [(hwnd, (x + a, y + b, x + c, y + d))
                 for hwnd, (a, b, c, d) in zip(page.items, self.boxes(page))]
 
+    def slot_at(self, x, y):
+        """The preview under a point; or what was found there."""
+        if self.peeking is FOUND:
+            return super().slot_at(x, y)
+        if not self.peeking or not self.pages or not self.opened:
+            return None
+        return next((i for i, (_, (a, b, c, d)) in enumerate(self.slots_of(self.peeking))
+                     if a <= x < c and b <= y < d), None)
+
     def rank(self, tile):
         return self.tiles.index(tile) if tile in self.tiles else len(self.tiles)
 
     @property
     def peek(self):
         """The previews that are showing."""
-        return self.pages[-1].peek if self.pages and self.peeking else None
+        return getattr(self.pages[-1], "peek", None) if self.pages and self.peeking else None
 
     def cross_at(self, x, y):
         """Whether a point is on the X of a preview, at the end of its title."""
         slot = self.slot_at(x, y)
-        if slot is None or self.carried:
+        if slot is None or self.carried or self.peeking is FOUND:
             return False
         _, (a, b, c, d) = self.slots_of(self.peeking)[slot]
         return x > c - 23 * self.u and y > d - 22 * self.u
@@ -630,7 +560,9 @@ class Apps(Folders):
         return describe(tile.path, n) or (describe(tile.exe, n) if tile.exe else None)
 
     def tend(self, now):
-        if now >= self.scan_at and not self.scanning and self.fold.x > 0.9:
+        # Not while it is on its way in or out, as that takes a frame.
+        still = self.fold.x > 0.9 or self.away and not self.seen
+        if now >= self.scan_at and not self.scanning and still:
             self.scanning = True
             self.jobs.put(("scan", self.watcher, ()))
         if self.dwell_at and now >= self.dwell_at:
@@ -639,16 +571,19 @@ class Apps(Folders):
             self.clock, self.dirty = time_and_day(), True
             self.clock_at = now + 60.02 - time.time() % 60
         super().tend(now)
+        if self.finder and self.pages and not self.pages[-1].at.arrived():
+            self.want_icons()                       # others come into view
 
     def step(self):
         wait = super().step()
         for page in self.pages:
-            self.lay(page)                          # with the glass that was just shown
+            if isinstance(page, Previews):
+                self.lay(page)                      # with the glass that was just shown
         return wait
 
     def times(self, now):
         return (*super().times(now), self.dwell_at, self.clock_at if self.opened else 0.0,
-                0.0 if self.scanning else max(now, self.scan_at))
+                0.0 if self.scanning else max(now + 0.02, self.scan_at))
 
     def hear(self, what, args, out):
         if what == "scan":
@@ -664,6 +599,13 @@ class Apps(Folders):
             elif not t.name:
                 t.name = os.path.basename(t.path)
             self.dirty = True
+        elif what == "found":
+            self.found(*out)
+        elif what == "icon":
+            self.learn_icon(*args, out)
+        elif what == "known":
+            if out and self.finder:                 # else nothing moves from under a hand
+                self.finder.ask(self.typed)
         elif what == "pick":
             self.picking, self.target = False, None
             if out:
@@ -673,6 +615,7 @@ class Apps(Folders):
             self.save_cfg()
         elif not out:
             self.fail(args[0] if what == "open" else args[0].path)
+            self.give_back()
 
     @staticmethod
     def belongs(window, tile, claimed):
@@ -709,12 +652,12 @@ class Apps(Folders):
             t.drop_icon()
             self.tiles.remove(t)
             before = -1
-        if self.peeking and self.peeking.windows != self.peek_of:
+        if isinstance(self.peeking, Tile) and self.peeking.windows != self.peek_of:
             self.peek_at(self.peeking if len(self.peeking.windows) > 1 else None)
         if len(self.tiles) != before:
             self.fetch()
             self.reshape()
-        elif self.strip(max([len(t.windows) for t in self.tiles] + [2]))[3] > self.reserve:
+        elif self.strip(self.most_windows())[3] > self.previews:
             self.measure()
             self.layout()                           # more previews than there was room for
 
@@ -756,9 +699,12 @@ class Apps(Folders):
                 (y - self.spot[1] + self.HY - self.head - self.square / 2) / self.pitch)
 
     def row_at(self, x, y):
-        """The square under a point; the + counts as the last."""
+        """The square under a point; the + counts as the last, and Find comes after that."""
         if not self.opened or not self.inside(x, y):
             return None
+        mx, my, w, h = self.find_box()
+        if abs(x - self.spot[0] + self.HX - mx) <= w and abs(y - self.spot[1] + self.HY - my) <= h + self.u:
+            return self.rows()
         gx, gy = self.grid_at(x, y)
         cx, cy = round(gx), round(gy)
         near = 0.5 * self.square / self.pitch + 0.03
@@ -774,6 +720,7 @@ class Apps(Folders):
         for i, t in enumerate(self.tiles):
             t.near.to = float(i == row)
         self.plus.to = float(row == len(self.tiles))
+        self.near_find.to = float(row == self.rows())
         self.row = row
 
     def plates(self, lens):
@@ -800,9 +747,9 @@ class Apps(Folders):
     def caption(self):
         """What the top line has to say, if anything."""
         if self.failed[0]:
-            bad = next((t for t in self.tiles if t.path == self.failed[0]), None)
-            return "Can\u2019t open %s" % (bad.name if bad else "it")
-        if self.slot is not None and self.peeking:
+            bad = next((t for t in self.tiles if t.path == self.failed[0]), self.failed[0])
+            return "Can\u2019t open %s" % getattr(bad, "name", "it")
+        if self.slot is not None and isinstance(self.peeking, Tile):
             if not self.carried:
                 return ("Close this window" if self.on_cross
                         else self.titles[self.slot] if self.slot < len(self.titles) else "")
@@ -811,6 +758,8 @@ class Apps(Folders):
                     else "Hold it here")
         if self.row is None or self.row < 0 or self.lifted:
             return ""
+        if self.row == self.rows():
+            return self.about_shortcut() if not self.carried and not self.finder else ""
         if self.row >= len(self.tiles):
             return "Keep it here" if self.carried else "Add an app"
         t = self.tiles[self.row]
@@ -819,6 +768,12 @@ class Apps(Folders):
         if self.carried:
             return "Open with %s" % t.name if t.is_app() else "Keep it here"
         return "%s  \u00b7  %d" % (t.name, len(t.windows)) if len(t.windows) > 1 else t.name
+
+    def about_shortcut(self):
+        key = self.shortcut
+        return ("" if not key.name else key.name + ", from anywhere" if key.on
+                else key.name + " works after you sign in again" if key.name == WIN_S
+                else "Another app uses " + key.name)
 
     def draw_list(self, g, ink, t, m, come, low):
         u, wide_ = self.u, 2 * self.HX
@@ -850,15 +805,26 @@ class Apps(Folders):
             y, x = (tile.y.x, tile.x.x) if tile else divmod(i, self.cols)
             mx, my = self.middle(x, y)
             # It fades before the edge of the flowing glass can reach it.
-            show *= smooth(1 + (low - my - self.square / 2 - self.side) / (0.35 * self.square))
+            show *= smooth(1 + (low - my - self.square / 2 - self.edge) / (0.35 * self.square))
             if show > 0.004:
                 self.draw_square(g, tile, mx, my, show, ink, t)
         if self.raised:
             mx, my = self.middle(self.raised.x.x, self.raised.y.x)
             self.draw_square(g, self.raised, mx, my - 2 * u * self.loft.x, come, ink, t)
+        # Find, on a plate like that of the squares.
+        x, y, w, h = self.find_box()
+        show = come * smooth((m - 0.34) / 0.50) * smooth(1 + (low - y - h - 5 * u) / (0.8 * h))
+        if show > 0.004:
+            more = self.swell() if self.aura.x else 0.0
+            self.box(x - w - more, y - h - more, 2 * (w + more), 2 * (h + more), 11 * u + more)
+            self.fill(g, ink, lerp(0.07, 0.15, max(self.near_find.x, clamp(self.aura.x))) * show)
+            self.stroke(g, (255, 255, 255), 1.0 * u, lerp(0.20, 0.50, t) * (1 - clamp(self.aura.x)) * show)
+            self.draw_find(g, x - w - 7 * u, y - self.tall / 2, 2 * w + 14 * u, ink, t, show)
 
     def draw_page(self, g, page, ink, t, seen, out):
         """A frame for each preview, set into the glass, and its window's title."""
+        if not isinstance(page, Previews):
+            return super().draw_page(g, page, ink, t, seen, out)
         u, now = self.u, page is self.pages[-1] and self.peeking is not None
         for i, (a, b, c, d) in enumerate(self.boxes(page)):
             show, lit = seen, self.glints[i].x if now else 0.0
@@ -1042,6 +1008,9 @@ class Apps(Folders):
     # -- opening -------------------------------------------------------------
 
     def choose(self, i):
+        if i == self.rows():
+            return self.click_find()
+        self.end_find()
         if i < len(self.tiles):
             self.wake(self.tiles[i])
         elif not self.picking:
@@ -1050,8 +1019,7 @@ class Apps(Folders):
                 return
             self.picking = True
             self.errand("pick", ask_for, what)
-        self.wary = not self.pinned
-        self.hover = False
+        self.beware()
         self.scan_at = time.perf_counter() + 0.25
         self.linger(0.22)
 
@@ -1082,6 +1050,7 @@ class Apps(Folders):
     def carry(self, on):
         if on:
             self.scan_at = 0.0
+            self.end_find()
         self.carried, self.dirty = on, True
         self.dwell_at, self.over, self.brought = 0.0, None, None
         self.glow.to = 0.6 if on else 0.0
@@ -1106,7 +1075,7 @@ class Apps(Folders):
         self.titles = [self.short(title(h), tile.name) for h in self.peek_of]
         x, y, w, h = self.widest()
         peek = Peek(self.hwnd, math.floor(x - w), math.floor(y - h), 2 * math.ceil(w) + 2,
-                    2 * math.ceil(h) + 2, self.peek_of[:len(self.glints)])
+                    2 * math.ceil(h) + 2, self.peek_of[:self.SHOWN])
         self.turn(Previews(tile, self.taller(), self.titles, peek))
 
     peek_of, titles = (), ()
@@ -1192,9 +1161,154 @@ class Apps(Folders):
         super().hovered()
         if self.open_at and not opening:
             self.scan_at = 0.0                      # be up to date by the time it is open
+            self.listen()
+
+    # -- what was found ------------------------------------------------------
+
+    def looker(self, tell):
+        return Starter(tell)
+
+    def call(self):
+        """The shortcut was pressed: Find comes up over whatever is in front, or goes again."""
+        if self.finder:
+            return self.end_find(give_back=True)
+        if self.closing or self.pressed or any(w.engaged() for w in family):
+            return                                  # a menu is open, or something is in hand
+        self.summoned = not self.opened
+        if self.away:                               # over a film or a presentation, too
+            self.away = False
+            self.arrive()
+        self.unfurl()
+        self.swept = -9.0                           # the rainbow's wave is enough
+        self.seek()
+
+    def engaged(self):
+        return super().engaged() or self.summoned and self.finder is not None
+
+    def seek(self):
+        super().seek()
+        if time.perf_counter() - self.known_at > 60:
+            self.see_what_there_is(0.9)             # some may be new. Not while the glass moves
+
+    def see_what_there_is(self, after=0.0):
+        self.known_at = time.perf_counter()
+        self.errand("known", read, after)
+
+    def found(self, words_, items, count, done):
+        super().found(words_, items, count, done)
+        self.want_icons()
+
+    def want_icons(self):
+        """Have the icons of what is in view, and of a few that come next."""
+        page = self.pages[-1] if self.finder and self.pages else None
+        if not page or not page.lines:
+            return
+        first = max(0, int(min(page.at.x, page.at.to)))
+        self.wanted = [k for k in (self.icon_key(one) for one, _ in page.items[first:first + page.lines + 2])
+                       if k]
+        for key in self.wanted:
+            if key not in self.icons:
+                self.icons[key] = None              # it is on its way
+                self.jobs.put(("icon", self.icon_for, (key, self.small)))
+
+    @staticmethod
+    def icon_key(one):
+        return {"app": one, "page": SETTINGS_APP}.get(one.kind)
+
+    def icon_for(self, key, n):
+        """On the thread that asks Windows. What is out of view again by then is not needed."""
+        return picture(key, n) if key in self.wanted and n == self.small else False
+
+    def learn_icon(self, key, n, raw):
+        if raw and n == self.small and key in self.icons:
+            icon = self.icons[key] = Surface(n, n)
+            icon.bytes[:] = raw
+            for old in [k for k in self.icons if k not in self.wanted][:max(0, len(self.icons) - 60)]:
+                self.drop_icon(old)
+        else:
+            self.icons.pop(key, None)
+            if raw is not None:                     # not needed then, or not of that size: and now?
+                self.want_icons()
+        self.dirty = True
+
+    def drop_icon(self, key):
+        icon = self.icons.pop(key)
+        if icon:
+            icon.close()
+
+    def drop_icons(self):
+        for key in list(self.icons):
+            self.drop_icon(key)
+
+    def tile_of(self, one):
+        """Its square, if it is in the dock."""
+        low = one.lower()
+        return next((t for t in self.tiles if low in (t.path.lower(), (APPS + t.app).lower())
+                     or one.exe and not t.app and one.exe == t.exe.lower()), None)
+
+    def beside(self, page, one, when):
+        tile = self.tile_of(one)
+        return "Settings" if one.kind == "page" else "open" if tile and tile.windows else ""
+
+    def about(self, page, one, when):
+        room = 2 * self.HX - 56 * self.u - self.room_for(self.beside(page, one, when))
+        return one.name if self.length(one.name, 1) > room else page.head
+
+    def draw_file(self, g, page, one, when, box, ink, t, show):
+        """One of the things that can be started."""
+        u, (a, b, c, d), side = self.u, box, self.beside(page, one, when)
+        mid, room, icon = (b + d) / 2, self.room_for(side), self.icons.get(self.icon_key(one))
+        if icon:
+            w = self.small
+            self.draw_icon(g, icon, round(a + 8 * u), round(mid - w / 2), w, show)
+        elif one.kind == "pc":
+            self.draw_sign(g, one, a + 8 * u + self.small / 2, mid, ink, 0.85 * show)
+        self.write(g, one.name, a + 34 * u, b, c - a - 39 * u - room, d - b, ink, 0.94 * show, 1)
+        if side:
+            self.write(g, side, c - room - 5 * u, b, room, d - b, ink, 0.64 * show, 2, 2)
+
+    def draw_icon(self, g, icon, x, y, w, show):
+        self.see_through[18] = clamp(show)
+        gp.SetImageAttributesColorMatrix(self.ghost, 0, 1, self.see_through, None, 0)
+        gp.SetInterpolationMode(g, 7)
+        gp.DrawImageRectRect(g, icon.img, x, y, w, w, 0, 0, icon.w, icon.h, 2, self.ghost, None, None)
+
+    def draw_sign(self, g, one, x, y, ink, alpha):
+        """What can be done with the PC: a padlock, or the sign that is on every switch."""
+        u, r = self.u, 3.3 * self.u if one == "pc:lock" else 6.2 * self.u
+        gp.ResetPath(self.path)
+        if one == "pc:lock":
+            gp.AddPathArc(self.path, x - r, y - 6.5 * u, 2 * r, 2 * r, 180, 180)
+            self.stroke(g, ink, 1.6 * u, alpha)
+            self.box(x - 5.3 * u, y - 3.2 * u, 10.6 * u, 9 * u, 2 * u)
+            self.fill(g, ink, alpha)
+            return
+        gp.AddPathArc(self.path, x - r, y - r, 2 * r, 2 * r, -55, 290)
+        self.stroke(g, ink, 1.6 * u, alpha)
+        self.line(x, y - 7.6 * u, x, y - 1.4 * u)
+        self.stroke(g, ink, 1.6 * u, alpha)
+
+    def start(self, one, another=False):
+        """Bring it to the front if it is open, and start it if not, or if another is wanted."""
+        tile = self.tile_of(one)
+        there = [h for h in tile.windows if user.IsWindow(h)] if tile else []
+        if there and not another:
+            self.show(there[0])
+        else:
+            self.errand("open", begin, one)
+        self.end_find(give_back=one == "pc:lock")   # all else takes the keyboard itself
+        self.beware()
+        self.scan_at = time.perf_counter() + 0.25
+        self.linger(0.16)
+
+    def show_place(self, one):
+        """Ctrl + Enter."""
+        self.start(one, another=True)
 
     def pick_out(self, slot):
-        """A preview was clicked, or its X."""
+        """A preview was clicked, or its X; or something that was found."""
+        if self.peeking is FOUND:
+            return self.start(self.path_at(slot))
         if slot >= len(self.peeking.windows):
             return
         hwnd, on_cross = self.peeking.windows[slot], self.cross_at(*cursor())
@@ -1205,7 +1319,7 @@ class Apps(Folders):
             user.PostMessageW(hwnd, 0x10, 0, 0)     # as its own X does: it may ask to save
             return
         self.show(hwnd)
-        self.wary, self.hover = not self.pinned, False
+        self.beware()
         self.linger(0.16)
 
     def press(self):
@@ -1215,9 +1329,18 @@ class Apps(Folders):
             self.hold_at = time.perf_counter() + HOLD_S     # squares have no grips
 
     def menu(self):
-        i = self.row_at(*cursor())
+        i, slot = self.row_at(*cursor()), self.slot_at(*cursor())
         tile = self.tiles[i] if i is not None and i < len(self.tiles) else None
         lines, there = [], []
+        one = self.path_at(slot) if self.peeking is FOUND else None
+        if one and one.kind != "pc":
+            mine = self.tile_of(one)
+            lines = [(40, 0, "Bring to the front" if mine and mine.windows else "Open")]
+            if mine and mine.windows:
+                lines.append((41, 0, "Open another"))
+            if one.kind == "app" and not (mine and mine.kept):
+                lines.append((42, 0, "Keep in the dock"))
+            lines.append(None)
         if tile:
             there = [h for h in tile.windows if user.IsWindow(h)][:12]
             for k, h in enumerate(there):
@@ -1229,6 +1352,12 @@ class Apps(Folders):
             if there:
                 lines.append((2, 0, "Close all windows" if len(there) > 1 else "Close window"))
             lines += [(3, 0, "Remove from the dock") if tile.kept else (4, 0, "Keep in the dock"), None]
+        if i == self.rows():                        # Find: what else is to bring it up
+            for k, name in enumerate(KEYS):
+                free = self.shortcut.free(name)
+                lines.append((60 + k, 8 if name == self.shortcut.name else 0 if free else 1,
+                              "Open with " + name + ("" if free else " (another app uses it)")))
+            lines += [(59, 0 if self.shortcut.name else 8, "No shortcut"), None]
         lines += [(5, 8 if self.pinned else 0, "Keep the dock open"), None]
         lines += [(10 + k, 8 if abs(self.scale_f - val) < 0.01 else 0, label)
                   for k, (label, val) in enumerate(SIZES)]
@@ -1236,9 +1365,20 @@ class Apps(Folders):
         chosen = self.ask(lines)
         if tile not in self.tiles:
             tile = None                             # it went while the menu was open
-        if chosen >= 100:
+        if one and chosen in (40, 41):
+            self.start(one, another=chosen == 41)
+        elif one and chosen == 42:
+            self.end_find(give_back=True)
+            if self.tile_of(one):
+                self.keep(self.tiles.index(self.tile_of(one)))
+            else:
+                self.add([str(one)])
+        elif chosen >= 100:
             self.show(there[chosen - 100])
             self.linger(0.22)
+        elif chosen >= 59:
+            self.shortcut.choose(["", *KEYS][chosen - 59])
+            self.save_cfg()
         elif chosen == 5:
             self.pin()
         elif 10 <= chosen < 20:
@@ -1268,7 +1408,6 @@ class Apps(Folders):
         self.jobs.put(None)                         # the thread that asks is done
         for t in self.tiles:
             t.drop_icon()
+        self.drop_icons()
         gp.DisposeImageAttributes(self.ghost)
         super().close()
-
-

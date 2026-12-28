@@ -44,6 +44,8 @@ cbuffer Drop : register(b0) {
     float front, force, forming, stir;  // the edge that sweeps down; a held row's ripple
     float4 row, loose, row2, loose2;    // panes that rise: middle, half size; height, corners
     float2 grid; float lod, stride;     // blur: a pixel, the level it reads, its steps
+    float4 aura;                        // the rainbow: how strong, where its colours are, how
+    float4 field;                       // far its wave is, and how bright; where that set off
 };
 Texture2D desk : register(t0);
 Texture2D crop : register(t1);
@@ -113,6 +115,20 @@ float2 turn(float2 v, float a) {
 }
 float bell(float x) { return exp(-x * x); }
 
+// The colours of the rainbow that runs round while something is looked for, 0 to 1 and on.
+static const float TURN = 6.2831853;
+static const float3 HUES[8] = {
+    float3(0.33, 0.52, 1.00), float3(0.62, 0.40, 1.00), float3(0.98, 0.38, 0.85),
+    float3(1.00, 0.40, 0.44), float3(1.00, 0.62, 0.28), float3(1.00, 0.84, 0.40),
+    float3(0.40, 0.92, 0.68), float3(0.28, 0.80, 1.00) };
+float3 hues(float x) {
+    x = frac(x) * 8;
+    int i = (int)x;
+    return lerp(HUES[i % 8], HUES[(i + 1) % 8], smoothstep(0, 1, x - i));
+}
+float angle(float2 v) { return atan2(v.y, v.x + 1e-6) / TURN; }
+float most(float3 v) { return max(v.r, max(v.g, v.b)); }
+
 // A box with round corners, of which a disc is one: which way is out, and how far off the
 // edge a point is.
 float3 box(float2 p, float2 size, float corner) {
@@ -170,16 +186,45 @@ float4 drop(float4 at) {
     far1 = min(far1, max(0, px) + 2.5 * dpr);
     float shade = 0.20 * exp(-pow(far1 / (0.42 * room), 1.4)) + 0.13 * bell(px / (0.8 * dpr));
     shade *= fade * (1 - cover) * formed;
-    if (cover <= 0) return float4(0, 0, 0, shade);
+
+    // While something is looked for, the field glows in all colours, and so does the edge of
+    // the glass. A wave carries that there: the outline of the field on its way to become the
+    // outline of the glass, which it therefore never leaves.
+    float3 aurora = 0, border = 0; float2 wave = 0; float reached = 0;
+    [branch] if (aura.x > 0.002) {
+        float dots = R / dpr, off = px / dpr, far = aura.z;
+        float s = angle(p / reach), q = angle((p - field.xy) / field.zw);
+        float away = box(p - field.xy, field.zw, field.w * 0.66).z * dots;
+        float live = 0.72 + 0.28 * sin(TURN * (2 * s - 1.7 * aura.y)) * cos(TURN * (3 * s + aura.y));
+        float rim = 0.95 * bell((off + 1.2) / 1.2) + 0.50 * exp(-abs(off) / 5) + 0.22 * exp(-abs(off) / 18);
+        float wire = 0.80 * bell(away / 1.05) + 0.32 * exp(-abs(away) / 5);
+        reached = smoothstep(0.62, 1, far);
+        border = aura.x * rim * live * reached * hues(s + aura.y);
+        aurora = border + aura.x * wire * (0.8 + 0.2 * sin(TURN * (2 * q + 2 * aura.y)))
+                                 * hues(q - aura.y + 0.4);
+        [branch] if (aura.w > 0.002 && off < 0) {
+            float2 center = field.xy * (1 - far), size = lerp(field.zw, reach, far);
+            float3 front1 = box(p - center, size, lerp(field.w * 0.66, curve, far));
+            float run = front1.z * dots;
+            float ring = aura.w * saturate(-off) * (0.95 * bell(run / 1.4)
+                         + 0.50 * (run < 0 ? exp(run / 8) : bell(run / 3)));
+            aurora += ring * hues(angle((p - center) / size) + aura.y);
+            wave = front1.xy * ring * 0.10;
+        }
+        reached *= saturate(aura.x);
+    }
+    float3 halo = border * fade * formed * (1 - cover);     // only the edge shines outwards
+    shade = saturate(shade + most(halo) * lerp(0.40, 0.85, tone));
+    if (cover <= 0) return float4(halo, shade);
 
     // A touch sends one ripple through the glass; the sweep bends what it passes.
-    float2 wave = 0; float crest = 0;
+    float crest = 0;
     if (touch.w >= 0) {
         float2 r = p - touch.xy;
         float l = max(length(r), 1e-3), run = l - touch.w * 2.9;
         crest = bell(run * 4.2) * exp(-touch.w * (3.0 - 0.9 * stir)) * smoothstep(0, 0.12, touch.w)
                 * (1 + 1.5 * stir);
-        wave = r / l * crest * sin(run * 9) * 0.16;
+        wave += r / l * crest * sin(run * 9) * 0.16;
     }
     float roll = force * bell((ahead + 0.09) / 0.17);
     float2 drag = float2(p.x * 0.35, -1) * roll * 0.30;
@@ -223,7 +268,7 @@ float4 drop(float4 at) {
     }
     all3 = max(all3, 1e-4);
     bent /= all3; glint /= all3; pool /= all3; lit *= force / all3;
-    glint = lerp(glint, dot(glint, 0.4), 0.30);
+    glint = lerp(glint, dot(glint, 0.4), 0.30) * (1 - 0.65 * reached);  // or it would bleach that
     pool = lerp(pool, dot(pool, 0.4), 0.40) * (0.56 + 0.40 * energy);
 
     float3 haze = soft.SampleLevel(lin, (here + mul(back, drag)) / span + 0.5, 0).rgb;
@@ -247,6 +292,11 @@ float4 drop(float4 at) {
     // Touched, it lights up from under the finger outwards.
     float2 g = p - touch.xy;
     col += touch.z * 0.26 * exp(-dot(g, g) * lerp(6, 1.5, saturate(touch.z)));
+
+    // The rainbow adds its light. In light glass that would be lost, so there it tints.
+    float glows = most(aurora);
+    col = lerp(1 - (1 - saturate(col)) * (1 - saturate(aurora)),
+               lerp(col, aurora / max(glows, 1e-4), 0.80 * saturate(glows)), tone);
 
     // What is drawn floats in the glass, so it sways and splits with it.
     float2 seat = p - wave * 0.28 - drag * 0.13 - tail.xy * 0.10;
@@ -278,19 +328,32 @@ float4 drop(float4 at) {
         float4 cb = drawn(0.5 + (seat - part) * R / inked);
         paint = float3(cr.r, cg.g, cb.b); over = float3(cr.a, cg.a, cb.a);
     }
+    // The lens in the field has the rainbow in it, and a little of that around it.
+    [branch] if (aura.x > 0.002) {
+        float unit = field.w / 16.5, power1 = saturate(aura.x);
+        float2 a = (seat - field.xy) / unit + float2(field.z / unit - 19.4, 0.5);
+        float l = length(a);
+        [branch] if (l < 24) {
+            float3 dye = hues(angle(a) + 1.6 * aura.y);
+            float3 gleam = dye * (0.42 * bell(l / 9) * power1);
+            col = lerp(1 - (1 - saturate(col)) * (1 - gleam), lerp(col, dye, 0.55 * most(gleam)), tone);
+            paint = lerp(paint, dye * lerp(1, 0.86, tone) * over,       // the lines, not the field
+                         power1 * smoothstep(12.5, 10.5, l) * smoothstep(0.25, 0.60, over.g));
+        }
+    }
     col = saturate(col) * (1 - over) + paint;
 
     // Light on the surface, over everything.
     col = 1 - (1 - saturate(col)) * (1 - saturate(glint * (1.75 + 0.5 * energy)));
     power = max(lit.r, max(lit.g, lit.b));
     col = lerp(col, lerp(lit / max(power, 1e-4), 1, 0.55), saturate(power) * 0.50);
-    col += 0.10 * bell((inset - 0.9) / 0.8) * clear;
+    col += 0.10 * bell((inset - 0.9) / 0.8) * clear * (1 - reached);
     col += crest * (0.16 + 0.10 * dot(normalize(g + 1e-4), light));
 
     float grain = frac(52.9829189 * frac(dot(floor(at.xy), float2(0.06711056, 0.00583715))));
     col = saturate(col + (grain - 0.5) / 255);
     cover *= formed;
-    return float4(col * cover, cover + shade);
+    return float4(col * cover + halo, saturate(cover + shade));
 }
 float4 glass(float4 at : SV_Position) : SV_Target { return drop(at) * solid; }
 """
@@ -299,7 +362,7 @@ float4 glass(float4 at : SV_Position) : SV_Target { return drop(at) * solid; }
 STAGES = ((b"full", b"vs_5_0", 12), (b"cut", b"ps_5_0", 15), (b"blur_x", b"ps_5_0", 15),
           (b"blur_y", b"ps_5_0", 15), (b"glass", b"ps_5_0", 15), (b"differ", b"cs_5_0", 18),
           (b"gauge", b"cs_5_0", 18))
-VALUES = 76                     # numbers in the block above
+VALUES = 84                     # numbers in the block above
 FROST = 0.105                   # how far the inside blurs, in lenses
 STEPS = math.sqrt(20)           # and how many steps of the blur that is
 AROUND = 0.36                   # how much more than the glass itself it looks at, in lenses
@@ -1020,12 +1083,14 @@ class Glass:
         self.news = True
         return True
 
-    def draw(self, ink, moved, still):
+    def draw(self, ink, moved, still, calm=False):
         """Render the glass from `values`. `ink` holds what is drawn on it, if that changed.
-        `still` says that nothing moves but what is behind."""
+        `still` says that nothing moves but what is behind; `calm`, that only its own colours
+        do, so what is behind stays as it was until it is known to be different."""
         chip = self.chip
         self.load()
-        if self.ready and (self.fresh or moved or self.raw):
+        behind = self.fresh or moved or self.raw
+        if self.ready and behind and not (calm and self.known and not self.news and not moved):
             if self.fresh or moved:
                 self.cut_out()
             chip.mips(self.crop.view)
