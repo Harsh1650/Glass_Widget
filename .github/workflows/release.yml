@@ -1,0 +1,27 @@
+# Makes the download and publishes it, once a version is tagged:
+#
+#     git tag -a v1.1 -m "What is new in it"
+#     git push origin v1.1
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Get the code
+        run: git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://github.com/$env:GITHUB_REPOSITORY" code
+      - name: Make the download
+        run: python code/pack.py
+      - name: Publish it
+        working-directory: code
+        run: gh release create "$env:GITHUB_REF_NAME" ../Glass-Widget.zip --title "Glass Widget $($env:GITHUB_REF_NAME.Substring(1))" --notes-from-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

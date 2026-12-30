@@ -51,21 +51,59 @@ def check():
 
 
 def windows():
-    find = ctypes.WinDLL("user32").FindWindowW
-    find.restype, find.argtypes = ctypes.c_void_p, [ctypes.c_wchar_p, ctypes.c_void_p]
-    return [h for *_, kind in WIDGETS for h in [find(kind, None)] if h]
+    """The widgets that are running, unless they are a second set with other settings."""
+    from glass.widget import kin
+    from glass.windows import user
+    out = []
+    for *_, kind in WIDGETS:
+        hwnd = user.FindWindowExW(None, None, kind, None)
+        while hwnd:
+            if user.GetPropW(hwnd, "GlassKin") in (None, kin()):    # it has none while it closes
+                out.append(hwnd)
+            hwnd = user.FindWindowExW(None, hwnd, kind, None)
+    return out
 
 
 def close_running():
     """Ask any that are running to close, as Quit in their menu does."""
-    post = ctypes.WinDLL("user32").PostMessageW
-    post.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    from glass.windows import user
     for hwnd in windows():
-        post(hwnd, 0x0010, 0, 0)
+        user.PostMessageW(hwnd, 0x0010, 0, 0)
     end = time.time() + 6
     while windows() and time.time() < end:
         time.sleep(0.1)
     time.sleep(0.3)
+
+
+def remove(folder):
+    """All of it or nothing: Windows only lets it be moved aside once none of its files is in
+    use. A program that is just ending, or a virus scanner, can hold on to one for a moment."""
+    aside, end = folder + ".old", time.time() + 6
+    shutil.rmtree(aside, ignore_errors=True)
+    while os.path.exists(folder):
+        try:
+            os.rename(folder, aside)
+        except OSError:
+            if time.time() > end:
+                stop("Something still uses %s\n  Quit the widgets, then try again." % folder)
+            time.sleep(0.1)
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def bring(file):
+    """Only what is in it. The mark that it came from the internet stays behind, or Windows
+    might ask about it every time the widgets start."""
+    shutil.copyfile(os.path.join(HERE, file), os.path.join(HOME, file))
+
+
+def bring_python(program):
+    """The Python that will run the widgets. One that came with them moves in with them."""
+    own, place = os.path.join(HERE, "python"), os.path.join(HOME, "python")
+    remove(place)
+    if not os.path.isdir(own) or not os.path.samefile(own, os.path.dirname(program)):
+        return program
+    shutil.copytree(own, place, copy_function=shutil.copyfile)
+    return os.path.join(place, "pythonw.exe")
 
 
 def shortcut(path, program, script, icon):
@@ -94,10 +132,11 @@ def shortcut(path, program, script, icon):
 
 def install(program, autostart):
     close_running()
+    program = bring_python(program)
     for folder in ("glass", "icons"):
         os.makedirs(os.path.join(HOME, folder), exist_ok=True)
     for file in FILES + [os.path.join("icons", icon) for _, _, icon, _ in WIDGETS]:
-        shutil.copy2(os.path.join(HERE, file), os.path.join(HOME, file))
+        bring(file)
     for file, name, icon, _ in WIDGETS:
         what = program, os.path.join(HOME, file), os.path.join(HOME, "icons", icon)
         shortcut(os.path.join(START_MENU, name + ".lnk"), *what)
@@ -133,8 +172,8 @@ def uninstall():
         path = os.path.join(STARTUP, name + ".lnk")
         if os.path.exists(path):
             os.remove(path)
-    for folder in (START_MENU, HOME):
-        shutil.rmtree(folder, ignore_errors=True)
+    remove(HOME)
+    shutil.rmtree(START_MENU, ignore_errors=True)
     print("\n  Removed. Your lists and settings are still in\n  %s\n"
           "  Delete that folder too if you do not want them any more." % SETTINGS)
 

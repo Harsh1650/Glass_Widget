@@ -1,2 +1,1 @@
-@echo off
-call "%~dp0install.bat" --uninstall
+@"%~dp0install.bat" --uninstall

@@ -16,21 +16,22 @@ Folders and Apps rest as small discs. Point at one and it flows open:
 
 ## Install
 
-1. Install [Python](https://www.python.org/downloads/) 3.9 or newer (64-bit), if you don't have it.
-2. [Download this project](https://github.com/Harsh1650/Glass_Widget/archive/refs/heads/main.zip) and unzip it.
-3. Double-click **install.bat**.
+1. [Download Glass Widget](https://github.com/Harsh1650/Glass_Widget/releases/latest/download/Glass-Widget.zip) (12 MB) and unzip it.
+2. Double-click **Install**.
 
-You don't need administrator rights, and there is nothing else to download. The installer asks whether the widgets should start with Windows, and adds them to the Start menu.
+Everything the widgets need is in the download, and you don't need administrator rights. Install asks whether they should start with Windows, and adds them to the Start menu. Afterwards you can delete the download.
 
-Windows may warn you about `install.bat` because it came from the internet. You can open it in Notepad first to see what it does.
+Windows may warn you about `Install.bat` because it came from the internet. You can open it in Notepad first to see what it does.
 
-**To update,** download it again and run `install.bat`. Your lists and settings are kept.
+**To update,** download it again and run Install. Your lists and settings are kept.
 
-**To remove it,** run `uninstall.bat`.
+**To remove it,** run Uninstall, which is in every download.
 
-### Without installing
+### If you have Python
 
-Keep the three `.py` files and the `glass` folder together, and start the widgets you want:
+The download brings its own Python, which only the widgets use. If you have Python 3.9 or newer (64-bit), you can do without it: [get the source](https://github.com/Harsh1650/Glass_Widget/archive/refs/heads/main.zip), unzip it and run `install.bat`.
+
+You can also start the widgets without installing them. Keep the three `.py` files and the `glass` folder together, and start the ones you want:
 
 ```
 pythonw status_ring.py
@@ -87,7 +88,7 @@ Apps that are open but not kept in the dock get a square for as long as they are
 
 ## Good to know
 
-- **Tested on** Windows 11 with Python 3.12. Windows 10 version 2004 or newer should work too, but hasn't been tried.
+- **Tested on** Windows 11 with Python 3.12, which is also the one in the download. Windows 10 version 2004 or newer should work too, but hasn't been tried.
 - **Privacy:** the widgets never use the internet. The glass looks at the part of the screen behind it, on your graphics chip, and nothing is saved or sent. The microphone dot only asks Windows whether an app is using the microphone; it never listens. To put the apps you use most first, the dock reads Windows' own record of how much each one is used. If you give Find a shortcut, Windows tells the dock when that is pressed; it doesn't see anything else you type.
 - **Memory:** a little over 30 MB for all three together at rest, and some more while a list is open or files are searched.
 - **Screenshots** don't show the widgets. They leave themselves out of screen captures so that the glass doesn't see itself.
@@ -114,6 +115,8 @@ It is plain Python with nothing added. The widgets talk to Windows directly thro
 | `programs.py` | Knows what can be started, for the dock and its Find |
 | `keys.py` | The shortcut that opens Find |
 | `pick.py` | Windows' picker, for adding things |
+
+`pack.py` makes the download. It puts the widgets together with [Python's own small package](https://docs.python.org/3/using/windows.html#the-embeddable-package), which it fetches from python.org and checks. GitHub runs it for every new version and publishes the result.
 
 ## License
 
