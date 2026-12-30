@@ -1,4 +1,4 @@
-"""The shortcut that brings up the dock's Find from anywhere, and how to come by it."""
+"""The shortcuts that bring up Find from anywhere, and how to come by them."""
 
 import winreg
 
@@ -7,9 +7,11 @@ from .windows import bind, user
 bind(user, "RegisterHotKey:ipiuu UnregisterHotKey:ipi")
 
 ALT, SHIFT, WIN, ONCE = 1, 4, 8, 0x4000             # keys that are held; not again while they are
-WIN_S = "Windows + S"
-KEYS = {WIN_S: (WIN, 0x53), "Alt + Space": (ALT, 0x20)}
+WIN_S, WIN_SHIFT_F = "Windows + S", "Windows + Shift + F"
+# F without Shift is not to be had: Windows keeps it for its Feedback Hub, whatever is set.
+KEYS = {WIN_S: (WIN, 0x53), "Alt + Space": (ALT, 0x20), WIN_SHIFT_F: (WIN | SHIFT, 0x46)}
 FIND, SNIP = 1, 2                                   # by these numbers Windows tells which it was
+AFRESH = user.RegisterWindowMessageW("TaskbarCreated")      # Explorer says so when it starts
 EXPLORER = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 
 
@@ -37,11 +39,12 @@ def without(letter, on):
 
 
 class Shortcut:
-    """A key combination that Windows tells the dock of, whatever window is in front."""
+    """A key combination that Windows tells a widget of, whatever window is in front."""
 
-    def __init__(self, name, took):
-        self.name = name if name in KEYS else ""    # which one, if any
-        self.took = took is True                    # Explorer gave up its own with S for it
+    def __init__(self, names, name, took):
+        self.names = names                          # what there is to choose from
+        self.name = name if name in names else ""   # which one, if any
+        self.took = took is True and WIN_S in names     # Explorer gave up its own with S for it
         self.hwnd, self.on = None, False            # who is told; whether it is to be had
 
     def listen(self):
@@ -67,12 +70,21 @@ class Shortcut:
             user.UnregisterHotKey(self.hwnd, 9)
         return good
 
-    def choose(self, name):
-        """Another one from now on, or none."""
+    def lines(self):
+        """The choice, for the menu of Find."""
+        out = []
+        for k, name in enumerate(self.names):
+            free = self.free(name)
+            out.append((60 + k, 8 if name == self.name else 0 if free else 1,
+                        "Open with " + name + ("" if free else " (another app uses it)")))
+        return out + [(59, 0 if self.name else 8, "No shortcut"), None]
+
+    def choose(self, number):
+        """Another one from now on, or none: by its number in the menu."""
         if self.on:
             user.UnregisterHotKey(self.hwnd, FIND)
-        self.name, self.on = name, False
-        if name != WIN_S and self.took:
+        self.name, self.on = ("", *self.names)[number - 59], False
+        if self.name != WIN_S and self.took:
             without("S", False)
             self.took = False
         self.listen()

@@ -76,6 +76,8 @@ class Widget:
     polls = False                               # it only asks how things are, now and then
     calm = False                                # nothing moves but its colours
     opened = pinned = False                     # whether it is more than a disc
+    carried = summoned = False                  # is a file held over it; is it open only to find
+    before = None                               # the window that had the keyboard until then
 
     def __init__(self):
         cfg = self.load_cfg()

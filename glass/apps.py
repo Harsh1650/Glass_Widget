@@ -32,11 +32,11 @@ from ctypes import byref
 
 from .folders import (FEWEST, FOUND, HOLD_S, SHELLEXEC, SIZES, Folders, Page, ask_for, launch, parcel,
                       shell)
-from .keys import FIND, KEYS, SNIP, WIN_S, Shortcut
+from .keys import SNIP, WIN_S
 from .motion import Spring, clamp, lerp, mix, smooth
 from .programs import (APP_ID, APPS, SETTINGS_APP, STORE, VARIANT, Starter, begin, describe,
                        from_taskbar, item_of, lasting, picture, read, words)
-from .widget import FLAT, NEWS, RED, SETTINGS, family
+from .widget import FLAT, NEWS, RED, SETTINGS
 from .windows import (F, I, P, POINT, U, WDA_EXCLUDEFROMCAPTURE, Surface, argb, asleep, bind, com,
                       cursor, dwm, each_window, gp, guid, kernel, monitor_of, ole, release, user, wide)
 
@@ -295,6 +295,7 @@ class Apps(Folders):
 
     KIND, TITLE, FILE, MOST, SHOWN = "FluentApps", "Apps", "apps.json", 30, 6   # previews at once
     FIND, BEFORE = "Find apps and settings", "All apps, the most used first"
+    SHORTCUTS = WIN_S, "Alt + Space"
     tiles = ()
     cols = 4
 
@@ -320,7 +321,6 @@ class Apps(Folders):
         self.near_find = Spring(0.0, 0.18, 1.0, 0.004)      # and Find
         self.icons, self.wanted, self.small = {}, (), 0     # of what was found; which are needed;
         self.known_at = 0.0                         # their size. When it was seen what there is
-        self.shortcut = Shortcut(cfg.get("key"), cfg.get("took"))
         super().begin(cfg)
         self.jobs, self.watcher = queue.SimpleQueue(), Watcher()
         self.scan_at, self.scanning, self.target = 0.0, False, None
@@ -343,18 +343,8 @@ class Apps(Folders):
         self.word = user.RegisterWindowMessageW("SHELLHOOK")
         user.RegisterShellHookWindow(self.hwnd)
         self.see_what_there_is()                    # so that Find has its first answer ready
-        self.afresh = user.RegisterWindowMessageW("TaskbarCreated")
-        self.shortcut.hwnd = self.hwnd
-        self.listen()
 
-    word = afresh = None
-
-    def listen(self):
-        """For the shortcut, if it is not there yet: who had it may have gone."""
-        took = self.shortcut.took
-        self.shortcut.listen()
-        if self.shortcut.took != took:
-            self.save_at = time.perf_counter() + 0.6
+    word = None
 
     def on_message(self, hwnd, msg, wp, lp):
         if msg == self.word:
@@ -362,23 +352,17 @@ class Apps(Folders):
             if wp in (1, 2) or self.opened and wp & 0x7FFF == 4:
                 self.scan_at = min(self.scan_at, time.perf_counter() + 0.08)
             return 0
-        if msg == 0x0312:                           # a shortcut
-            if wp == FIND:
-                self.call()
-            elif wp == SNIP:
-                self.errand("open", launch, "ms-screenclip:")
+        if msg == 0x0312 and wp == SNIP:            # what Explorer gave up along with Windows + S
+            self.errand("open", launch, "ms-screenclip:")
             return 0
-        if msg == self.afresh:                      # Explorer has just started: what did it leave?
-            self.listen()
         return super().on_message(hwnd, msg, wp, lp)
 
     def gone(self):
-        self.shortcut.close()
         user.DeregisterShellHookWindow(self.hwnd)
         super().gone()
 
     def settings(self):
-        return {**super().settings(), "key": self.shortcut.name, "took": self.shortcut.took}
+        return {**super().settings(), "took": self.shortcut.took}
 
     # -- settings and place --------------------------------------------------
 
@@ -419,6 +403,9 @@ class Apps(Folders):
 
     def rows(self):
         return len(self.tiles) + 1                  # and the + at the end; Find is not counted
+
+    def searchable(self):
+        return True
 
     def measure(self):
         """As many squares side by side as makes a pleasant shape."""
@@ -1161,29 +1148,11 @@ class Apps(Folders):
         super().hovered()
         if self.open_at and not opening:
             self.scan_at = 0.0                      # be up to date by the time it is open
-            self.listen()
 
     # -- what was found ------------------------------------------------------
 
     def looker(self, tell):
         return Starter(tell)
-
-    def call(self):
-        """The shortcut was pressed: Find comes up over whatever is in front, or goes again."""
-        if self.finder:
-            return self.end_find(give_back=True)
-        if self.closing or self.pressed or any(w.engaged() for w in family):
-            return                                  # a menu is open, or something is in hand
-        self.summoned = not self.opened
-        if self.away:                               # over a film or a presentation, too
-            self.away = False
-            self.arrive()
-        self.unfurl()
-        self.swept = -9.0                           # the rainbow's wave is enough
-        self.seek()
-
-    def engaged(self):
-        return super().engaged() or self.summoned and self.finder is not None
 
     def seek(self):
         super().seek()
@@ -1353,11 +1322,7 @@ class Apps(Folders):
                 lines.append((2, 0, "Close all windows" if len(there) > 1 else "Close window"))
             lines += [(3, 0, "Remove from the dock") if tile.kept else (4, 0, "Keep in the dock"), None]
         if i == self.rows():                        # Find: what else is to bring it up
-            for k, name in enumerate(KEYS):
-                free = self.shortcut.free(name)
-                lines.append((60 + k, 8 if name == self.shortcut.name else 0 if free else 1,
-                              "Open with " + name + ("" if free else " (another app uses it)")))
-            lines += [(59, 0 if self.shortcut.name else 8, "No shortcut"), None]
+            lines += self.shortcut.lines()
         lines += [(5, 8 if self.pinned else 0, "Keep the dock open"), None]
         lines += [(10 + k, 8 if abs(self.scale_f - val) < 0.01 else 0, label)
                   for k, (label, val) in enumerate(SIZES)]
@@ -1377,7 +1342,7 @@ class Apps(Folders):
             self.show(there[chosen - 100])
             self.linger(0.22)
         elif chosen >= 59:
-            self.shortcut.choose(["", *KEYS][chosen - 59])
+            self.shortcut.choose(chosen)
             self.save_cfg()
         elif chosen == 5:
             self.pin()

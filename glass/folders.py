@@ -8,7 +8,8 @@ Drop folders or files on it to add them, or click "Add". Dropped on a folder's n
 they are copied into that folder, or moved with Shift held down. Point at a folder for a
 moment and its newest files show, however deep in it they are, to open or to drag from
 there; "Look inside" goes into its folders. "Find" looks through all of them for a name, as
-it is typed, and for as long a rainbow runs round the glass.
+it is typed, and for as long a rainbow runs round the glass. A shortcut brings it up from
+anywhere.
 
 The shelf collects files from anywhere, attachments in emails too. Drag it off the glass
 and all of them go together; then it is empty again.
@@ -32,6 +33,7 @@ import time
 from ctypes import byref, wintypes as wt
 
 from .files import Finder, Items, inside, name_of, newest
+from .keys import AFRESH, FIND, WIN_SHIFT_F, Shortcut
 from .motion import Spring, clamp, lerp, mix, smooth
 from .widget import (AIR, AMBER, DARK, FLAT, GREEN, INK, NEWS, RED, SCALE_MIN, SETTINGS, Beat,
                      Widget, around, family, power, shared)
@@ -354,6 +356,7 @@ class Folders(Widget):
     MOST = 12                                       # folders it holds
     FIND, BEFORE = "Find", "Newest in all folders"  # what is said there, and over what it shows first
     GLINTS = 11                                     # rows of the drawer with a light of their own
+    SHORTCUTS = (WIN_SHIFT_F,)                      # to choose from, to find something from anywhere
 
     def __init__(self):
         super().__init__()
@@ -367,6 +370,7 @@ class Folders(Widget):
             self.folders = [{"path": first, "hue": 0}] if first else []
         self.tray = [p for p in cfg.get("shelf", []) if isinstance(p, str)]
         self.given = []                             # what the shelf last gave away
+        self.shortcut = Shortcut(self.SHORTCUTS, cfg.get("key"), cfg.get("took"))
         self.opened = self.pinned = bool(cfg.get("open", False))
 
         # Motion. The two sides have springs of their own, the upright one slower:
@@ -441,8 +445,11 @@ class Folders(Widget):
         super()._window()
         self.landing = Landing(self)
         ole.RegisterDragDrop(self.hwnd, self.landing.address)
+        self.shortcut.hwnd = self.hwnd
+        self.listen()
 
     def gone(self):
+        self.shortcut.close()
         ole.RevokeDragDrop(self.hwnd)
         super().gone()
 
@@ -461,7 +468,7 @@ class Folders(Widget):
 
     def settings(self):
         return {**super().settings(), "open": self.pinned, "folders": self.folders,
-                "shelf": self.tray}
+                "shelf": self.tray, "key": self.shortcut.name}
 
     # -- shape ---------------------------------------------------------------
 
@@ -537,8 +544,10 @@ class Folders(Widget):
     def rows(self):
         """The list, the shelf, Add while there is room for more, and Find if there is
         anything to look through."""
-        return (len(self.folders) + 1 + (len(self.folders) < self.MOST)
-                + any(not f.get("file") for f in self.folders))
+        return len(self.folders) + 1 + (len(self.folders) < self.MOST) + self.searchable()
+
+    def searchable(self):
+        return any(not f.get("file") for f in self.folders)
 
     def kind(self, row):
         """What a row is: "folder", "file", "shelf", "add", "find", or None."""
@@ -798,7 +807,7 @@ class Folders(Widget):
             self.next, self.next_at = None, time.perf_counter() + long     # that part does
 
     def engaged(self):
-        return self.held or self.carried
+        return self.held or self.carried or self.summoned and self.finder is not None
 
     # -- the drawer ----------------------------------------------------------
 
@@ -1078,7 +1087,7 @@ class Folders(Widget):
             return
         front = user.GetForegroundWindow()
         if front != self.hwnd:                      # which it still is if nothing came since
-            self.before = front
+            self.before = next((w.before for w in family if w.hwnd == front), front)
         self.rested = cursor()
         self.finder = self.looker(lambda *found: self.report("found", (), found))
         self.typed, self.typed_at, self.answered = "", time.perf_counter(), None
@@ -1102,6 +1111,38 @@ class Folders(Widget):
     def looker(self, tell):
         """Who does the looking."""
         return Finder([f["path"] for f in self.folders if not f.get("file")], tell)
+
+    def listen(self):
+        """For the shortcut, if it is not there yet: who had it may have gone."""
+        took = self.shortcut.took
+        self.shortcut.listen()
+        if self.shortcut.took != took:
+            self.save_at = time.perf_counter() + 0.6
+
+    def call(self):
+        """The shortcut was pressed: Find comes up over whatever is in front, or goes again."""
+        if self.finder:
+            return self.end_find(give_back=True)
+        if self.closing or self.pressed or any(w.held or w.carried for w in family):
+            return                                  # a menu is open, or something is in hand
+        if not self.searchable():
+            self.unfurl()                           # to add something to look through
+            return self.linger(1.8)
+        for w in family:
+            if w.summoned:                          # the other one's Find makes way for this
+                w.furl()
+        self.summoned = not self.opened
+        if self.away:                               # over a film or a presentation, too
+            self.away = False
+            self.arrive()
+        self.unfurl()
+        self.swept = -9.0                           # the rainbow's wave is enough
+        self.seek()
+
+    def hint(self):
+        """What Find says of the shortcut, at the end of its row."""
+        key = self.shortcut
+        return key.name if key.on or not key.name else "Another app uses its key"
 
     def click_find(self):
         """Find was clicked, or the x at its end."""
@@ -1148,7 +1189,7 @@ class Folders(Widget):
         if self.deep and not fresh:
             self.deep[0] = items, *self.deep[0][1:]
             return                                  # to be seen when it goes back
-        picked = self.path_at(self.slot)
+        picked, fresh = self.path_at(self.slot), fresh or not self.listed   # none until now
         self.listed, self.peeking, self.deep, self.least = items, FOUND, [], 0
         self.turn(self.page())
         self.slot = None
@@ -1430,6 +1471,9 @@ class Folders(Widget):
                 self.draw_shelf(g, left, y, width, ink, show)
             elif self.kind(i) == "find":
                 self.draw_find(g, left, y, width, ink, t, show)
+                if self.lights[i].x > 0.004 and not self.finder:
+                    self.write(g, self.hint(), left + 80 * u, y, width - 97 * u, tall, ink,
+                               0.50 * self.lights[i].x * show, 2, 2)
             elif last:
                 takes = self.carried and not self.sent
                 self.draw_plus(g, ink, left + 26.5 * u, y + tall / 2, (0.95 if takes else 0.60) * show)
@@ -2054,6 +2098,7 @@ class Folders(Widget):
         elif not self.wary and not self.open_at and self.inside(x, y):
             self.open_at = time.perf_counter() + OPEN_S
             self.pop.to = 1.03
+            self.listen()
 
     def left(self):
         self.hover = self.wary = False
@@ -2139,6 +2184,11 @@ class Folders(Widget):
         self.linger(0.16)
 
     def on_message(self, hwnd, msg, wp, lp):
+        if msg == 0x0312 and wp == FIND:                            # the shortcut
+            self.call()
+            return 0
+        if msg == AFRESH:                                           # what did Explorer leave?
+            self.listen()
         if self.finder:
             if msg in (0x0100, 0x0104):                             # a key; or with Alt, that a
                 self.key(wp)                                        # shortcut has left held down
@@ -2195,6 +2245,8 @@ class Folders(Widget):
             lines = [(7, 0 if self.tray else 1, "Empty the shelf"),
                      (8, 0 if back else 1, "Put back the last %d" % len(back) if back
                       else "Put back the last ones"), None] + lines
+        elif self.kind(i) == "find":
+            lines = self.shortcut.lines() + lines
         elif path:
             lines = [(1, 0, "Open"), (31, 0, "Show in its folder"), (6, 0, "Copy")] + (
                 [(9, 0, "Take off the shelf")] if on_shelf else []) + [None] + lines
@@ -2229,6 +2281,9 @@ class Folders(Widget):
             self.set_size(SIZES[chosen - 10][1])
         elif chosen == 30:
             self.quit()
+        elif chosen >= 59:
+            self.shortcut.choose(chosen)
+            self.save_cfg()
 
     # -- odds and ends -------------------------------------------------------
 

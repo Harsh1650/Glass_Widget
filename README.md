@@ -57,6 +57,7 @@ They share one program: the first one you start carries the others. Each can sti
 - **Point** at a folder for a moment to see its newest files, however deep in it they are. Turn the wheel for older ones. Click one to open it, or drag it to where you need it.
 - **Look inside** shows the folder's own folders. Click one to go into it, and the arrow at the top to go back. **Open** next to the arrow opens it in its window. You can drop files on the folders you see there as well.
 - **Find** looks for a name in all your folders and everything in them. Click it and type part of the name; the name of a folder it is in helps, too. Then click what you want, or use the arrow keys and Enter. Ctrl + Enter shows a file in its folder, and Esc ends it. For as long, a rainbow runs round the glass.
+- **A shortcut** can open Find from anywhere: right-click **Find** and choose **Windows + Shift + F**. The same keys close it again.
 - **Drop a file on a folder's name** to copy it into that folder. Hold Shift to move it instead. That goes for the files that the widget shows as well: drag one from its folder onto another.
 - **The shelf** collects files from different places, attachments in emails too. Drop them on its row, also from the folders in the widget, or a name from the list. Drag the shelf's row off the glass, or onto a folder, and all of them go together; then it is empty again. Right-click it to put the last ones back.
 - **Hold** the grip to the right of a name, and drag it up or down to rearrange the list.
@@ -71,7 +72,7 @@ They share one program: the first one you start carries the others. Each can sti
 - **Drop a file** on an app to open it with that app. Drop it anywhere else on the dock to keep it there.
 - **Hold a file** over an app instead, and its window comes forward so that you can drop the file there, for example into an email you are writing. If the app has several windows, hold the file over the preview of the one you want.
 - **Find** does what you would open the Start menu for. Click it to see all your apps, the most used first, or type part of a name. It also finds pages of Windows' settings, such as Bluetooth or Display, locks the PC, and opens Windows' own dialog for shutting down or restarting. Enter opens the one that is lit, the arrow keys move on, and Esc ends it. An app that is already open comes to the front; Ctrl + Enter starts another. Right-click one to keep it in the dock.
-- **A shortcut** can open Find from anywhere: right-click **Find** and choose **Windows + S** or **Alt + Space**. The same keys close it again. Windows + S then takes the place of Windows' own search, for which you have to sign out and in once; Windows + Shift + S still takes screenshots. Choose **No shortcut**, or uninstall the widgets, and Windows has its key back the next time you sign in.
+- **A shortcut** can open this Find as well: right-click it and choose **Windows + S** or **Alt + Space**. Windows + S then takes the place of Windows' own search, for which you have to sign out and in once; Windows + Shift + S still takes screenshots. Choose **No shortcut**, or uninstall the widgets, and Windows has its key back the next time you sign in.
 - **+** lets you choose from all installed apps.
 - **Hold** an app to move it. **Right-click** it for its windows, or to keep, close or remove it.
 
@@ -89,7 +90,7 @@ Apps that are open but not kept in the dock get a square for as long as they are
 ## Good to know
 
 - **Tested on** Windows 11 with Python 3.12, which is also the one in the download. Windows 10 version 2004 or newer should work too, but hasn't been tried.
-- **Privacy:** the widgets never use the internet. The glass looks at the part of the screen behind it, on your graphics chip, and nothing is saved or sent. The microphone dot only asks Windows whether an app is using the microphone; it never listens. To put the apps you use most first, the dock reads Windows' own record of how much each one is used. If you give Find a shortcut, Windows tells the dock when that is pressed; it doesn't see anything else you type.
+- **Privacy:** the widgets never use the internet. The glass looks at the part of the screen behind it, on your graphics chip, and nothing is saved or sent. The microphone dot only asks Windows whether an app is using the microphone; it never listens. To put the apps you use most first, the dock reads Windows' own record of how much each one is used. If you give Find a shortcut, Windows tells the widget when that is pressed; it doesn't see anything else you type.
 - **Memory:** a little over 30 MB for all three together at rest, and some more while a list is open or files are searched.
 - **Screenshots** don't show the widgets. They leave themselves out of screen captures so that the glass doesn't see itself.
 - Your lists and settings are in `%APPDATA%\FluentStatusRing`.
@@ -113,7 +114,7 @@ It is plain Python with nothing added. The widgets talk to Windows directly thro
 | `ring.py`, `folders.py`, `apps.py` | The three widgets |
 | `files.py` | Goes through folders, for the newest files and for Find |
 | `programs.py` | Knows what can be started, for the dock and its Find |
-| `keys.py` | The shortcut that opens Find |
+| `keys.py` | The shortcuts that open Find |
 | `pick.py` | Windows' picker, for adding things |
 
 `pack.py` makes the download. It puts the widgets together with [Python's own small package](https://docs.python.org/3/using/windows.html#the-embeddable-package), which it fetches from python.org and checks. GitHub runs it for every new version and publishes the result.
